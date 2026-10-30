@@ -36,6 +36,8 @@ The suites:
 - **SelectionTests** — which unit a device controls. Each test is a rule that exists because a real bug once made a device control the wrong unit. These run against both drivers.
 - **LoginTests** — login, session expiry, retry backoff, polling.
 - **ThermostatTests**, **WaterHeaterTests** — attributes and commands.
+- **CommonTests** — what both drivers share beyond login: alert count, schedule status, the field log, and the check that a command took effect.
+- **LiveUpdateTests** — the optional MQTT connection: connecting, reconnecting, merging partial updates. Hubitat's MQTT client is faked in `DriverBase.groovy`; the hub's real message format isn't, so live updates still need a hub test.
 - **LogPrivacyTests** — no log line may contain a full serial, device id, account id, email address, token or password.
 - **SurfaceTests** — the declared surface matches `tests/surface/`. 1.0 is a promise about these names, so changing one should be a decision. When it is one, run `UPDATE_SURFACE=1 tests/run.sh Surface` and commit the new snapshot along with the change.
 

@@ -131,6 +131,9 @@ Earlier versions selected a unit with a **Thermostat index** preference. That se
 - Reports operating state (`cooling` / `heating` / `fan only` / `idle`) from the unit's own running status, so it's correct in auto mode too
 - `fanOnly()` command, so dashboards and Rule Machine can reach fan-only mode (the standard `Thermostat` mode list has no entry for it)
 - Away mode (`awayMode` attribute + `setAwayMode()` command)
+- Dehumidifier setpoint, on units with a dehumidifier (`setDehumidifierSetpoint()`)
+- Alert count and schedule status, as the Rheem app shows them
+- Optional [live updates](#live-updates-experimental): changes show up as they happen instead of at the next poll
 - Configurable poll interval; automatic token re-auth on expiry
 - Failed logins back off (2 minutes, doubling up to an hour) rather than retrying on every poll; rejected credentials wait the full hour. `refresh()` respects the wait too, so a rule that refreshes on a timer can't keep retrying a wrong password — Save Preferences to retry immediately
 - Supports multiple thermostats on one account, selected by serial number
@@ -162,6 +165,12 @@ Besides the standard `Thermostat` attributes:
 | `awayMode` | `away` / `home` | Away mode state |
 | `online` | `true` / `false` | Whether EcoNet can reach the unit |
 | `runningState` | text | The unit's raw running status, for troubleshooting. Its wording comes from Rheem's firmware and may change — build rules on `thermostatOperatingState` instead |
+| `dehumidifier` | `enabled` / `disabled` | Only on units with a dehumidifier |
+| `dehumidifierSetpoint` | % | Target humidity for the dehumidifier. Only on units with one |
+| `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
+| `scheduleStatus` | text | The unit's own schedule, e.g. `Following Schedule` or `Schedule overridden`; `none` if it has no schedule. Only on units that report it |
+| `wifiSignal` | dBm | The unit's Wi-Fi signal. Only with live updates on, because Rheem sends it no other way |
+| `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
 In auto mode the thermostat itself decides when to start heating or cooling, and it can wait for a bigger gap from the setpoint than it does in heat or cool mode.
 
@@ -174,6 +183,7 @@ In auto mode the thermostat itself decides when to start heating or cooling, and
 | Thermostat Serial Number | Which thermostat this device controls. Filled in automatically on first connect; set it yourself to choose a different one, copying from the `thermostat0` / `thermostat1` / … state variables on the Commands tab. |
 | Poll Interval | How often to refresh state from the cloud (default: 5 minutes) |
 | Temperature Unit | °F or °C for reported temperatures and setpoints. A new device starts with your hub's own scale. The API always works in Fahrenheit; the driver converts both ways. |
+| Live Updates | Off by default. See [Live updates](#live-updates-experimental) |
 | Enable Debug Logging | Logs detailed info to the Hubitat log (auto-disables after 30 minutes) |
 
 ---
@@ -213,9 +223,9 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `hotWaterLevel` | 0 / 33 / 66 / 100 | Tank hot water availability |
 | `awayMode` | `away` / `home` | Away mode state |
 | `online` | `true` / `false` | Device connectivity |
-| `energyToday` | kWh | Energy used today so far. Starts again at midnight |
-| `energy` | kWh | The same value as `energyToday`. It's the standard `EnergyMeter` attribute, which energy apps and integrations look for |
-| `energyLast24Hours` | kWh | Energy used in the last 24 hours, like the app's 24 Hrs. view |
+| `energyToday` | kWh, or kBTU on gas heaters | Energy used today so far, in the unit the app shows. Starts again at midnight |
+| `energy` | kWh | Today's energy as the standard `EnergyMeter` attribute, which energy apps and integrations look for. Always kWh, so on a gas heater it's `energyToday` converted |
+| `energyLast24Hours` | kWh, or kBTU on gas heaters | Energy used in the last 24 hours, like the app's 24 Hrs. view |
 | `waterUsageToday` | gallons | Hot water used today so far. Starts again at midnight |
 | `waterUsageLast24Hours` | gallons | Hot water used in the last 24 hours |
 | `leakSensor` | `connected` / `not connected` | Leak sensor |
@@ -224,8 +234,13 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `compressorHealth` | % | Compressor health — heat pump units only |
 | `tankHealthStatus` | text | The app's wording under the bar, e.g. "Element operating normally" |
 | `compressorHealthStatus` | text | e.g. "Compressor life is normal" — heat pump units only |
+| `demandResponse` | `active` / `inactive` | Whether your utility is adjusting the heater right now (a load-control event). Only on units that report it |
+| `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
+| `scheduleStatus` | text | The heater's own schedule, e.g. `Following Schedule` or `Schedule overridden`; `none` if it has no schedule |
+| `wifiSignal` | dBm | Only with live updates on, because Rheem sends it no other way |
+| `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
-The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Gas heaters report energy in kBTU, so the energy attributes stay empty on them; water use is reported where the heater measures it.
+The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Water use is reported where the heater measures it.
 
 The Product Health and usage attributes only appear if your heater reports them. A unit with no leak sensor or shut-off valve won't show those attributes at all.
 
@@ -238,9 +253,24 @@ The Product Health and usage attributes only appear if your heater reports them.
 | Water Heater Serial Number | Which water heater this device controls. Filled in automatically on first connect; set it yourself to choose a different one, copying from the `waterHeater0` / `waterHeater1` / … state variables on the Commands tab. |
 | Temperature Unit | `F` or `C`. A new device starts with your hub's own scale. |
 | Poll Interval | How often to refresh state from the cloud (default: 5 minutes) |
+| Live Updates | Off by default. See [Live updates](#live-updates-experimental) |
 | Enable Debug Logging | Logs detailed info to the Hubitat log (auto-disables after 30 minutes) |
 
 ---
+
+## Live updates (experimental)
+
+Normally the driver checks EcoNet on the poll interval, so a change made at the thermostat or in the Rheem app can take up to that long to show in Hubitat. Turn on **Live updates** in a device's preferences and it also listens on the same live connection the Rheem app uses, so changes arrive within a second or two. It's the only way Rheem sends the unit's Wi-Fi signal, too.
+
+- Polling carries on as before. It's still how the driver finds its unit, reads energy use, and catches up if the live connection drops, so you can lengthen the poll interval but shouldn't turn it off.
+- `liveUpdateStatus` shows whether the connection is up. If it drops, the driver logs one warning, keeps retrying (from 30 seconds, backing off to 15 minutes), and logs a line when it's back.
+- Each device makes its own connection.
+
+It's marked experimental because it depends on Hubitat's MQTT client and Rheem's broker behaving over long periods, which hasn't been tested widely yet.
+
+## When a setting doesn't take
+
+Rheem accepting a command only means it reached Rheem's cloud. Most units then apply it within seconds, but some ignore some settings. For example, a Gen 4 heat pump water heater accepted away mode and never changed. The device shows your change straight away; if the unit still reports the old setting about a minute later, the driver puts the device back to what the unit actually reports and logs one warning naming the setting.
 
 ## Notes
 

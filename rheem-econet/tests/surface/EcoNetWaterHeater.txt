@@ -23,6 +23,8 @@ attribute compressorHealthStatus string
 attribute demandResponse enum [active, inactive]
 attribute alertCount number
 attribute scheduleStatus string
+attribute wifiSignal number
+attribute liveUpdateStatus enum [connected, reconnecting, off]
 attribute energyToday number
 attribute energyLast24Hours number
 attribute waterUsageToday number
@@ -34,4 +36,5 @@ input password password required
 input deviceSerial text
 input tempUnit enum [F, C] default=F required
 input pollInterval enum [1 minute, 5 minutes, 10 minutes, 15 minutes, 30 minutes, 1 hour] default=5 minutes required
+input liveUpdates bool default=false
 input logEnable bool default=false

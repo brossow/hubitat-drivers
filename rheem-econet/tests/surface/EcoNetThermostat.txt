@@ -10,6 +10,8 @@ attribute online enum [true, false]
 attribute awayMode enum [away, home]
 attribute alertCount number
 attribute scheduleStatus string
+attribute wifiSignal number
+attribute liveUpdateStatus enum [connected, reconnecting, off]
 attribute dehumidifierSetpoint number
 attribute dehumidifier enum [enabled, disabled]
 command setFanSpeed [Fan Speed:ENUM[auto, low, medium, high, max]]
@@ -21,4 +23,5 @@ input password password required
 input deviceSerial text
 input pollInterval enum [1 minute, 5 minutes, 10 minutes, 15 minutes, 30 minutes, 1 hour] default=5 minutes required
 input tempUnit enum [F, C] default=F required
+input liveUpdates bool default=false
 input logEnable bool default=false

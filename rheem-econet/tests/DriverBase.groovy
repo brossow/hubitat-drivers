@@ -21,6 +21,7 @@ abstract class DriverBase extends Script {
     HubLog log = new HubLog()
     FakeDevice device = new FakeDevice(this)
     Map location = [temperatureScale: "F", timeZone: TimeZone.getTimeZone("UTC")]
+    Map interfaces = [mqtt: new FakeMqtt()]
     long clock = 1_800_000_000_000L
 
     List<Map> events = []
@@ -127,8 +128,29 @@ class HubLog {
     void clear() { lines.clear() }
 }
 
+/** Hubitat's MQTT client, recording what the driver asks of it. */
+class FakeMqtt {
+    boolean connected = false
+    Exception connectError = null
+    List<Map> connects = []
+    List<String> subscriptions = []
+    int disconnects = 0
+
+    void connect(String broker, String clientId, String username, String password) {
+        if (connectError) throw connectError
+        connects << [broker: broker, clientId: clientId, username: username, password: password]
+        connected = true
+    }
+    void subscribe(String topic) { subscriptions << topic }
+    boolean isConnected() { connected }
+    void disconnect() { connected = false; disconnects++ }
+    /** Tests hand parse() JSON of [topic, payload]; the hub's own format is opaque. */
+    Map parseMessage(String description) { new JsonSlurper().parseText(description) as Map }
+}
+
 class FakeDevice {
     final DriverBase driver
+    String id = "101"
     Map current = [:]
     Map data = [:]
     List<String> deletedStates = []

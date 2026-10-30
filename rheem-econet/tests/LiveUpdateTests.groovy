@@ -1,0 +1,165 @@
+import groovy.json.JsonOutput
+
+/**
+ * Optional live updates over MQTT, for both drivers: connecting and reconnecting,
+ * merging partial updates into the last polled record, and keeping identifiers
+ * out of the log.
+ */
+class LiveUpdateTests {
+    static final List<Map> KINDS = SelectionTests.KINDS
+
+    static Map start(Map kind, Map settings = [liveUpdates: true], Map unit = [:]) {
+        def record = kind.make(unit)
+        def ctx = Fixtures.connected(kind.file, Fixtures.account([record]), settings)
+        ctx.d.exec("initialize")
+        ctx.unit = record
+        ctx.mqtt = ctx.d.interfaces.mqtt
+        return ctx
+    }
+
+    static void send(Map ctx, Map update) {
+        def payload = JsonOutput.toJson([device_name: ctx.unit.device_name, serial_number: ctx.unit.serial_number] + update)
+        ctx.d.exec("parse", JsonOutput.toJson([topic: "user/ACCOUNT-PLACEHOLDER-0001/device/reported", payload: payload]))
+    }
+
+    void testOffByDefault() {
+        KINDS.each { k ->
+            def ctx = start(k, [:])
+            assert ctx.mqtt.connects.isEmpty(), k.file
+            assert ctx.d.current("liveUpdateStatus") == "off"
+        }
+    }
+
+    void testConnectsLikeTheAppDoes() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            assert ctx.mqtt.connects.size() == 1, k.file
+            def c = ctx.mqtt.connects[0]
+            assert c.broker == "ssl://rheem.rheemconnect.com:1884"
+            assert c.username == "TOKEN-PLACEHOLDER"
+            assert c.password == "e2e699cb0bb0bbb88fc8858cb5a401"
+            assert ctx.mqtt.subscriptions == ["user/ACCOUNT-PLACEHOLDER-0001/device/reported"]
+            assert ctx.d.current("liveUpdateStatus") == "connected"
+            assert ctx.d.log.at("info").count { it.contains("live updates connected") } == 1
+            ctx.d.exec("fetchEquipment")
+            assert ctx.mqtt.connects.size() == 1, "a poll doesn't reconnect a working connection"
+        }
+    }
+
+    void testUpdatesApplyAsTheyArrive() {
+        def t = start(KINDS[0])
+        send(t, ["@HEATSETPOINT": 66, "@RUNNINGSTATUS": "Heating to 66 °", "@AWAY": true])
+        assert t.d.current("heatingSetpoint") == 66
+        assert t.d.current("thermostatOperatingState") == "heating"
+        assert t.d.current("awayMode") == "away"
+        assert t.d.current("coolingSetpoint") == 75, "fields the update doesn't carry keep their values"
+
+        def w = start(KINDS[1])
+        send(w, ["@SETPOINT": [value: 125], "@MODE": [value: 2, status: "HEAT PUMP"]])
+        assert w.d.current("heatingSetpoint") == 125
+        assert w.d.current("waterHeaterMode") == "heat pump"
+    }
+
+    void testOtherUnitsAndDialogsAreIgnored() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            def before = new LinkedHashMap(ctx.d.device.current)
+            ctx.d.exec("parse", JsonOutput.toJson([topic: "t", payload: JsonOutput.toJson([device_name: "SOMEONE-ELSE", "@AWAY": true])]))
+            send(ctx, [dialog: [message: "Continuing will end Away Event"]])
+            ctx.d.exec("parse", JsonOutput.toJson([topic: "t", payload: "not json"]))
+            assert ctx.d.device.current == before, k.file
+        }
+    }
+
+    void testWifiSignalComesWithLiveUpdates() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            assert ctx.d.current("wifiSignal") == null
+            send(ctx, ["@SIGNAL": -58])
+            assert ctx.d.current("wifiSignal") == -58, k.file
+            assert ctx.d.eventsNamed("wifiSignal")[-1].unit == "dBm"
+            send(ctx, ["@SIGNAL": [value: -61]])
+            assert ctx.d.current("wifiSignal") == -61
+        }
+    }
+
+    void testALiveUpdateConfirmsACommand() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.exec("setAwayMode", "away")
+            assert ctx.d.state.expected
+            send(ctx, ["@AWAY": true])
+            assert !ctx.d.state.containsKey("expected"), k.file
+        }
+    }
+
+    void testFailedConnectionRetriesWithBackoffAndOneWarning() {
+        KINDS.each { k ->
+            def ctx = Fixtures.connected(k.file, Fixtures.account([k.make([:])]), [liveUpdates: true])
+            ctx.d.interfaces.mqtt.connectError = new IOException("Connection refused")
+            ctx.d.exec("initialize")
+            assert ctx.d.current("liveUpdateStatus") == "reconnecting", k.file
+            assert ctx.d.runInsFor("liveConnect")*.seconds == [30L]
+            ctx.d.fire("liveConnect")
+            assert ctx.d.runInsFor("liveConnect")*.seconds == [60L]
+            assert ctx.d.log.at("warn").count { it.contains("live updates disconnected") } == 1
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.runInsFor("liveConnect").size() == 1, "a poll doesn't jump the queue"
+            ctx.d.interfaces.mqtt.connectError = null
+            ctx.d.fire("liveConnect")
+            assert ctx.d.current("liveUpdateStatus") == "connected"
+            assert ctx.d.log.at("info").any { it.contains("live updates reconnected") }
+        }
+    }
+
+    void testDroppedConnectionReconnects() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.mqtt.connected = false
+            ctx.d.exec("mqttClientStatus", "Error: Connection lost: Connection reset")
+            assert ctx.d.runInsFor("liveConnect")*.seconds == [30L], k.file
+            ctx.d.fire("liveConnect")
+            assert ctx.mqtt.connects.size() == 2
+            // A drop nobody announced is noticed at the next poll
+            ctx.mqtt.connected = false
+            ctx.d.exec("fetchEquipment")
+            assert ctx.mqtt.connects.size() == 3
+        }
+    }
+
+    void testANewSessionTokenReconnects() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.api.token = "TOKEN-PLACEHOLDER-2"
+            ctx.d.advance(3_600_000)
+            ctx.api.pollStatus = 401
+            ctx.api.pollFailTimes = 1
+            ctx.d.exec("fetchEquipment")   // session expired → logs in again → polls
+            assert ctx.mqtt.connects*.username == ["TOKEN-PLACEHOLDER", "TOKEN-PLACEHOLDER-2"], k.file
+        }
+    }
+
+    void testTurningItOffDisconnects() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.settings.liveUpdates = false
+            ctx.d.exec("updated")
+            assert !ctx.mqtt.connected, k.file
+            assert ctx.d.current("liveUpdateStatus") == "off"
+            ctx.d.exec("mqttClientStatus", "Error: Connection lost")
+            assert ctx.d.runInsFor("liveConnect").isEmpty()
+        }
+    }
+
+    void testLiveUpdateLogsNoIdentifiers() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            send(ctx, ["@AWAY": true, "@CONFIG": [value: "echo ${ctx.unit.serial_number} ${ctx.unit.device_name}"]])
+            send(ctx, [dialog: [message: "for ${ctx.unit.serial_number}"]])
+            def all = ctx.d.log.all().join("\n")
+            [ctx.unit.serial_number, ctx.unit.device_name, "ACCOUNT-PLACEHOLDER-0001", "TOKEN-PLACEHOLDER"].each {
+                assert !all.contains(it), "${k.file}: ${it}"
+            }
+        }
+    }
+}

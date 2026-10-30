@@ -40,6 +40,8 @@ metadata {
         attribute "awayMode",       "enum", ["away", "home"]
         attribute "alertCount",     "number"   // active alerts in the Rheem app
         attribute "scheduleStatus", "string"   // e.g. "Following Schedule", or "none"
+        attribute "wifiSignal",     "number"   // dBm; arrives only with live updates
+        attribute "liveUpdateStatus", "enum", ["connected", "reconnecting", "off"]
         attribute "dehumidifierSetpoint", "number"   // %, on units with a dehumidifier
         attribute "dehumidifier",   "enum", ["enabled", "disabled"]
 
@@ -72,6 +74,8 @@ metadata {
               defaultValue: "5 minutes", required: true
         input name: "tempUnit",    type: "enum",     title: "Temperature unit",
               options: ["F", "C"], defaultValue: "F", required: true
+        input name: "liveUpdates", type: "bool", defaultValue: false,
+              title: "Live updates (experimental) — show changes as they happen, over the same connection the Rheem app uses"
         input name: "logEnable",   type: "bool",     title: "Enable debug logging", defaultValue: false
     }
 }
@@ -527,7 +531,8 @@ def findEnumIndex(List list, Closure predicate) {
 //             List unitsIn(Map equip) — the units in one equipment record that
 //                                       this driver controls ([] if none)
 //             void applyUnit(Map equip) — cache unit details, publish attributes
-//   attributes alertCount, scheduleStatus — sent here for every unit that reports them
+//   attributes alertCount, scheduleStatus, wifiSignal, liveUpdateStatus — sent here
+//   preference liveUpdates (bool)
 // ---------------------------------------------------------------------------
 
 @Field String REST_BASE     = "https://rheem.rheemconnect.com/api/v/1"
@@ -537,6 +542,13 @@ def findEnumIndex(List list, Closure predicate) {
 @Field Integer LOGIN_RETRY_MAX = 3600   // …up to this cap
 @Field Integer POLL_FAILURE_ERROR_AFTER = 1800   // seconds of failed polls before it's logged as an error
 @Field Integer COMMAND_CONFIRM_AFTER    = 45     // seconds a unit gets to report a command's change
+@Field String  MQTT_BROKER              = "ssl://rheem.rheemconnect.com:1884"
+@Field Integer LIVE_RETRY_MIN           = 30     // seconds; doubles after each failed connection…
+@Field Integer LIVE_RETRY_MAX           = 900    // …up to this cap
+
+// The selected unit's latest full record, for applying live updates, which carry only
+// the fields that changed. Memory only: the next poll fills it again after a restart.
+@Field static java.util.concurrent.ConcurrentHashMap LIVE_RECORDS = new java.util.concurrent.ConcurrentHashMap()
 
 // Plain words for the fields commands change, for the "didn't take effect" warning
 @Field Map FIELD_WORDS = [
@@ -560,6 +572,7 @@ def installed() {
 def updated() {
     logDebug "Driver updated — re-initializing"
     unschedule()
+    liveDisconnect()
     if (settings.logEnable) runIn(1800, "logsOff")
     initialize()
 }
@@ -575,7 +588,15 @@ void startSession() {
         return
     }
     schedulePoll()
+    if (!settings.liveUpdates) {
+        liveDisconnect()
+        sendEvent(name: "liveUpdateStatus", value: "off")
+    }
     login()
+}
+
+def uninstalled() {
+    liveDisconnect()
 }
 
 def refresh() {
@@ -855,6 +876,12 @@ void parseLocations(List locations) {
 
     state.deviceId     = equip.device_name
     state.serialNumber = equip.serial_number
+    LIVE_RECORDS[device.id.toString()] = copyRecord(equip)
+    // Live updates connect once a unit is selected, since updates are matched to it.
+    // After that the poll is the chance to notice a connection that dropped without
+    // saying so, or one still using a session token that has since been replaced.
+    if (settings.liveUpdates && state.userToken && !state.liveRetryAt &&
+            (!liveIsConnected() || state.liveToken != state.userToken)) liveConnect()
 
     if (state.unavailableLogged) {
         state.remove("unavailableLogged")
@@ -877,6 +904,10 @@ void applyCommonAttributes(Map equip) {
 
     // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
     // has one. Empty means no schedule, and an empty event would be dropped.
+    // Wi-Fi signal strength comes only with live updates; the REST poll never has it
+    def signal = fieldValue(equip["@SIGNAL"])
+    if (signal != null && signal.toString().isInteger()) sendEvent(name: "wifiSignal", value: signal as Integer, unit: "dBm")
+
     def schedule = equip["@SCHEDULESTATUS"]
     if (schedule instanceof Map) schedule = schedule.value
     if (schedule != null) sendEvent(name: "scheduleStatus", value: schedule.toString().trim() ?: "none")
@@ -895,6 +926,150 @@ void logFields(Map equip) {
         ids.each { id -> text = text.replace(id, maskId(id)) }
         logDebug "Field ${k} = ${text}"
     }
+}
+
+// ---------------------------------------------------------------------------
+// Live updates (optional)
+//
+// The Rheem app gets changes the moment they happen over MQTT, from the same
+// broker commands go through. With the liveUpdates preference on, the driver
+// subscribes too (as pyeconet does: TLS on port 1884, the session token as user
+// name, the system key as password) and applies each update as it arrives.
+// Updates carry only the fields that changed, so they are merged into the last
+// full record from a poll. Polling carries on regardless: it is what selects the
+// unit and fills the record, and it is the fallback if the connection drops.
+// ---------------------------------------------------------------------------
+void liveConnect() {
+    if (!settings.liveUpdates || !state.userToken || !state.accountId) return
+    state.remove("liveRetryAt")
+    try {
+        if (liveIsConnected()) interfaces.mqtt.disconnect()
+        interfaces.mqtt.connect(MQTT_BROKER, "hubitat_${device.id}_${now()}".toString(),
+                                state.userToken as String, SYSTEM_KEY)
+        interfaces.mqtt.subscribe("user/${state.accountId}/device/reported".toString())
+        state.liveToken = state.userToken
+        liveConnected()
+    } catch (Exception e) {
+        liveFailed(e.message)
+    }
+}
+
+void liveDisconnect() {
+    unschedule("liveConnect")
+    state.remove("liveRetryAt")
+    try {
+        if (liveIsConnected()) interfaces.mqtt.disconnect()
+    } catch (Exception e) {
+        logDebug "Live updates: disconnect failed: ${e.message}"
+    }
+}
+
+boolean liveIsConnected() {
+    try {
+        return interfaces.mqtt.isConnected()
+    } catch (Exception e) {
+        return false
+    }
+}
+
+void liveConnected() {
+    sendEvent(name: "liveUpdateStatus", value: "connected")
+    state.remove("liveFailures")
+    if (state.liveDownLogged) {
+        state.remove("liveDownLogged")
+        log.info "${LOG_TAG}: live updates reconnected."
+    } else if (!state.liveUpLogged) {
+        state.liveUpLogged = true
+        log.info "${LOG_TAG}: live updates connected — changes now show up as they happen."
+    }
+}
+
+void liveFailed(String reason) {
+    int failures = ((state.liveFailures ?: 0) as Integer) + 1
+    state.liveFailures = failures
+    int delay = Math.min(LIVE_RETRY_MIN * (1 << Math.min(failures - 1, 5)), LIVE_RETRY_MAX)
+    state.liveRetryAt = now() + delay * 1000L
+    runIn(delay, "liveConnect")
+    sendEvent(name: "liveUpdateStatus", value: "reconnecting")
+    // Once per outage; polling keeps the device current meanwhile
+    if (!state.liveDownLogged) {
+        state.liveDownLogged = true
+        log.warn "${LOG_TAG}: live updates disconnected (${reason}). Polling keeps the device up to date; " +
+                 "trying to reconnect, next in ${describeDelay(delay)}."
+    } else {
+        logDebug "Live updates: still disconnected (${reason}), next try in ${describeDelay(delay)}"
+    }
+}
+
+/** Hubitat reports the MQTT connection's state changes here. */
+def mqttClientStatus(String status) {
+    logDebug "Live updates: ${status}"
+    if (!settings.liveUpdates) return
+    def s = status?.toLowerCase() ?: ""
+    if (s.startsWith("error") || s.contains("lost") || s.contains("disconnect")) liveFailed(status)
+}
+
+/** Hubitat delivers each MQTT message here. */
+def parse(String description) {
+    def msg = interfaces.mqtt.parseMessage(description)
+    applyLiveUpdate(msg?.payload as String)
+}
+
+void applyLiveUpdate(String payload) {
+    def update
+    try {
+        update = new groovy.json.JsonSlurper().parseText(payload ?: "")
+    } catch (Exception e) {
+        logDebug "Live updates: unreadable message skipped"
+        return
+    }
+    if (!(update instanceof Map) || !state.deviceId) return
+    if (update.device_name?.toString() != state.deviceId?.toString()) return   // another unit on the account
+    if (update.dialog != null) {
+        logDebug "Live updates: confirmation dialog from EcoNet ignored: ${scrub(JsonOutput.toJson(update.dialog))}"
+        return
+    }
+    def record = LIVE_RECORDS[device.id.toString()] as Map
+    if (record == null) return   // nothing to merge into until a poll has run
+    def changed = mergeUpdate(record, update)
+    if (!changed) return
+    logDebug "Live update: ${scrub(JsonOutput.toJson(changed))}"
+    applyUnit(record)
+    applyCommonAttributes(record)
+    checkCommandApplied(record)
+}
+
+/** Merge an update's fields into a record, as pyeconet does. Returns what changed. */
+Map mergeUpdate(Map record, Map update) {
+    def changed = [:]
+    update.each { k, v ->
+        def key = k.toString()
+        if (!key.startsWith("@")) return
+        def current = record[key]
+        if (v instanceof Map) {
+            if (!(current instanceof Map)) { current = [:]; record[key] = current }
+            current.putAll(v as Map)
+        } else if (current instanceof Map && current.containsKey("value")) {
+            current.value = v
+        } else {
+            record[key] = v
+        }
+        changed[key] = v
+    }
+    return changed
+}
+
+Map copyRecord(Map equip) {
+    return new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(equip)) as Map
+}
+
+/** Mask the account and unit identifiers anywhere in a piece of text, for the log. */
+String scrub(String text) {
+    def out = text ?: ""
+    [state.serialNumber, state.deviceId, state.accountId].findAll { it }*.toString().each { id ->
+        out = out.replace(id, maskId(id))
+    }
+    return out
 }
 
 // ---------------------------------------------------------------------------

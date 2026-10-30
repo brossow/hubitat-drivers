@@ -1,6 +1,6 @@
 /**
  * Rheem EcoNet Thermostat — Hubitat Driver
- * Version: 0.5.0
+ * Version: 1.0.0-dev
  *
  * Inspired by the Home Assistant pyeconet integration.
  * Uses the ClearBlade cloud API at rheem.rheemconnect.com.
@@ -38,6 +38,10 @@ metadata {
         attribute "fanSpeed",       "string"   // auto / low / medium / high / max
         attribute "online",         "enum", ["true", "false"]
         attribute "awayMode",       "enum", ["away", "home"]
+        attribute "alertCount",     "number"   // active alerts in the Rheem app
+        attribute "scheduleStatus", "string"   // e.g. "Following Schedule", or "none"
+        attribute "dehumidifierSetpoint", "number"   // %, on units with a dehumidifier
+        attribute "dehumidifier",   "enum", ["enabled", "disabled"]
 
         command "setFanSpeed", [
             [name: "Fan Speed", type: "ENUM",
@@ -45,6 +49,9 @@ metadata {
         ]
         command "setAwayMode", [
             [name: "Away Mode", type: "ENUM", constraints: ["away", "home"]]
+        ]
+        command "setDehumidifierSetpoint", [
+            [name: "Humidity", type: "NUMBER", description: "Target relative humidity, %"]
         ]
         // The Thermostat capability's mode enum has no fan-only, so the device
         // page, dashboards and Rule Machine cannot reach it. This exposes it.
@@ -72,7 +79,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Constants  (@Field = script-level variable, accessible across all methods)
 // ---------------------------------------------------------------------------
-@Field String DRIVER_VERSION = "0.5.0"
+@Field String DRIVER_VERSION = "1.0.0-dev"
 @Field String LOG_TAG        = "EcoNet"
 @Field String UNIT_NOUN      = "thermostat"
 @Field String UNIT_TITLE     = "Thermostat"
@@ -145,6 +152,8 @@ void applyUnit(Map equip) {
     state.coolSpLow  = equip["@COOLSETPOINT"]?.constraints?.lowerLimit
     state.coolSpHigh = equip["@COOLSETPOINT"]?.constraints?.upperLimit
     state.deadband   = equip["@DEADBAND"]?.value ?: 2
+    state.dehumLow   = equip["@DEHUMSETPOINT"]?.constraints?.lowerLimit
+    state.dehumHigh  = equip["@DEHUMSETPOINT"]?.constraints?.upperLimit
 
     updateAttributes(equip)
 }
@@ -272,6 +281,17 @@ void updateAttributes(Map equip) {
     // Away mode
     def away = equip["@AWAY"]
     if (away != null) sendEvent(name: "awayMode", value: away ? "away" : "home")
+
+    // Dehumidifier, on units that have one: pyeconet treats @DEHUMENABLE without
+    // constraints as "no dehumidifier", and so does this
+    def dehumEnable = equip["@DEHUMENABLE"]
+    if (dehumEnable instanceof Map && dehumEnable.constraints != null && dehumEnable.value != null) {
+        sendEvent(name: "dehumidifier", value: dehumEnable.value.toString() == "1" ? "enabled" : "disabled")
+        def dehumSP = equip["@DEHUMSETPOINT"]?.value
+        if (dehumSP != null && dehumSP.toString().isNumber()) {
+            sendEvent(name: "dehumidifierSetpoint", value: dehumSP.toString() as BigDecimal, unit: "%")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -458,6 +478,23 @@ def setAwayMode(String mode) {
     if (publishCommand(["@AWAY": away])) sendEvent(name: "awayMode", value: mode)
 }
 
+// Untyped on purpose: dashboards, rules and Maker API pass numbers of every type, or text.
+def setDehumidifierSetpoint(value) {
+    logDebug "setDehumidifierSetpoint(${value})"
+    if (state.dehumLow == null || state.dehumHigh == null) {
+        log.error "${LOG_TAG}: this thermostat doesn't report a dehumidifier setpoint, so it can't be set"
+        return
+    }
+    int humidity = (value as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    int lo = state.dehumLow as Integer
+    int hi = state.dehumHigh as Integer
+    if (humidity < lo || humidity > hi) {
+        log.error "${LOG_TAG}: dehumidifier setpoint ${humidity}% out of range [${lo}–${hi}%]"
+        return
+    }
+    if (publishCommand(["@DEHUMSETPOINT": humidity])) sendEvent(name: "dehumidifierSetpoint", value: humidity, unit: "%")
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -490,6 +527,7 @@ def findEnumIndex(List list, Closure predicate) {
 //             List unitsIn(Map equip) — the units in one equipment record that
 //                                       this driver controls ([] if none)
 //             void applyUnit(Map equip) — cache unit details, publish attributes
+//   attributes alertCount, scheduleStatus — sent here for every unit that reports them
 // ---------------------------------------------------------------------------
 
 @Field String REST_BASE     = "https://rheem.rheemconnect.com/api/v/1"
@@ -498,6 +536,14 @@ def findEnumIndex(List list, Closure predicate) {
 @Field Integer LOGIN_RETRY_MIN = 120    // seconds; doubles with each failed login…
 @Field Integer LOGIN_RETRY_MAX = 3600   // …up to this cap
 @Field Integer POLL_FAILURE_ERROR_AFTER = 1800   // seconds of failed polls before it's logged as an error
+@Field Integer COMMAND_CONFIRM_AFTER    = 45     // seconds a unit gets to report a command's change
+
+// Plain words for the fields commands change, for the "didn't take effect" warning
+@Field Map FIELD_WORDS = [
+    "@AWAY": "away mode", "@MODE": "mode", "@ENABLED": "on/off", "@SETPOINT": "setpoint",
+    "@HEATSETPOINT": "heating setpoint", "@COOLSETPOINT": "cooling setpoint",
+    "@FANSPEED": "fan speed", "@FANMODE": "fan mode", "@DEHUMSETPOINT": "dehumidifier setpoint",
+]
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -814,7 +860,84 @@ void parseLocations(List locations) {
         state.remove("unavailableLogged")
         log.info "${LOG_TAG}: ${UNIT_NOUN} ${maskId(unitId(equip))} is reporting normally again."
     }
+    if (!state.fieldsLogged) {
+        state.fieldsLogged = true
+        logFields(equip)
+    }
     applyUnit(equip)
+    applyCommonAttributes(equip)
+    checkCommandApplied(equip)
+}
+
+// Attributes every EcoNet unit may report, thermostat or water heater
+void applyCommonAttributes(Map equip) {
+    // Active alerts, as a count. The app shows their text, which the API doesn't send.
+    def alerts = equip["@ALERTCOUNT"]
+    if (alerts != null && alerts.toString().isInteger()) sendEvent(name: "alertCount", value: alerts as Integer)
+
+    // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
+    // has one. Empty means no schedule, and an empty event would be dropped.
+    def schedule = equip["@SCHEDULESTATUS"]
+    if (schedule instanceof Map) schedule = schedule.value
+    if (schedule != null) sendEvent(name: "scheduleStatus", value: schedule.toString().trim() ?: "none")
+}
+
+// Once a session, at debug level: every field this unit reports and its value, so a
+// new unit can be checked against the app and its other fields understood. The
+// unit's name is left out, and any identifier inside a value is masked, because
+// people paste these logs into the forum.
+void logFields(Map equip) {
+    def fields = equip.keySet().findAll { it.toString().startsWith("@") }.sort()
+    logDebug "Fields reported: ${fields}"
+    def ids = [equip.serial_number, equip.device_name, state.accountId].findAll { it }*.toString()
+    fields.findAll { it != "@NAME" }.each { k ->
+        def text = JsonOutput.toJson(equip[k])
+        ids.each { id -> text = text.replace(id, maskId(id)) }
+        logDebug "Field ${k} = ${text}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Did the command take effect?
+//
+// Rheem accepting a command only means it reached the cloud. Some units ignore
+// some settings: a Gen 4 heat pump water heater accepted away mode and never
+// changed. The driver shows a command's result straight away, so without this
+// the tile would quietly flip back on the next poll. Each command's fields are
+// remembered, and the polls after it compare them with what the unit reports.
+// ---------------------------------------------------------------------------
+void expectCommand(Map fields) {
+    state.expected = [fields: fields, at: now(), rechecked: false]
+}
+
+void checkCommandApplied(Map equip) {
+    def expected = state.expected as Map
+    if (!expected) return
+    def pending = (expected.fields as Map).findAll { k, v -> fieldValue(equip[k])?.toString() != v?.toString() }
+    if (!pending) {
+        state.remove("expected")
+        return
+    }
+    int seconds = ((now() - (expected.at as Long)) / 1000) as int
+    if (seconds < COMMAND_CONFIRM_AFTER) {
+        // Too soon to call: look again once the unit has had time
+        if (!expected.rechecked) {
+            expected.rechecked = true
+            state.expected = expected
+            runIn(COMMAND_CONFIRM_AFTER + 15, "fetchEquipment")
+        }
+        return
+    }
+    def what = pending.keySet().collect { FIELD_WORDS[it] ?: it }.unique().join(" and ")
+    log.warn "${LOG_TAG}: the ${UNIT_NOUN} didn't take the change to ${what}. Rheem accepted the command, but " +
+             "${seconds} seconds later the ${UNIT_NOUN} still reports the old setting, so the device shows that instead. " +
+             "Some units ignore some settings."
+    state.remove("expected")
+}
+
+// A field's current value, whether the API sends it bare or as {value: …}
+def fieldValue(def field) {
+    return (field instanceof Map) ? field.value : field
 }
 
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
@@ -1033,6 +1156,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
     }
     if (ok) {
         logDebug "Command published OK: ${fields}"
+        expectCommand(fields)
         // Re-poll after 5 s to confirm the device accepted the change
         runIn(5, "fetchEquipment")
     }

@@ -422,22 +422,36 @@ class WaterHeaterTests {
         assert none.d.runInsFor("fetchUsage").isEmpty()
     }
 
-    void testGasEnergyInKbtuIsNotReportedAsKwh() {
+    void testGasEnergyKeepsKbtuAndConvertsForEnergyMeter() {
         def ctx = start([type: "gasWaterHeater", modes: null])
-        ctx.api.usage = [energyUsage: ["2027-01-15": [1: 3]], waterUsage: ["2027-01-15": [1: 5]]]
+        ctx.api.usage = [energyUsage: ["2027-01-15": [1: 3], "2027-01-14": [20: 10]], waterUsage: ["2027-01-15": [1: 5]]]
         ctx.api.usageMessages.energyUsage = "Energy Usage in kBTU"
         ctx.d.fire("fetchUsage")
-        assert ctx.d.current("energy") == null
-        assert ctx.d.current("energyToday") == null
-        assert ctx.d.current("energyLast24Hours") == null
-        assert ctx.d.log.at("info").count { it.contains("kBTU") } == 1
+        assert ctx.d.current("energyToday") == 3
+        assert ctx.d.eventsNamed("energyToday")[-1].unit == "kBTU", "as the app shows it"
+        assert ctx.d.current("energyLast24Hours") == 13
+        assert ctx.d.eventsNamed("energyLast24Hours")[-1].unit == "kBTU"
+        assert ctx.d.current("energy") == 0.88, "EnergyMeter is kWh: 3 kBTU"
+        assert ctx.d.eventsNamed("energy")[-1].unit == "kWh"
         assert ctx.d.current("waterUsageToday") == 5
 
         def unnamed = start([type: "gasWaterHeater", modes: null])
         unnamed.api.usage = [energyUsage: ["2027-01-15": [1: 3]]]
         unnamed.api.usageMessages.energyUsage = "no unit named"
         unnamed.d.fire("fetchUsage")
-        assert unnamed.d.current("energy") == null, "a gas heater with no unit named is kBTU"
+        assert unnamed.d.eventsNamed("energyToday")[-1].unit == "kBTU", "a gas heater with no unit named is kBTU"
+    }
+
+    void testDemandResponse() {
+        def idle = Fixtures.waterHeater()
+        idle["@DRACTIVE"] = [constraints: [dialog: [[message: "This should not impact the water temperature"]]], value: ""]
+        def ctx = Fixtures.connected(FILE, Fixtures.account([idle]))
+        ctx.d.exec("initialize")
+        assert ctx.d.current("demandResponse") == "inactive"
+        idle["@DRACTIVE"].value = 1
+        ctx.d.exec("fetchEquipment")
+        assert ctx.d.current("demandResponse") == "active"
+        assert start().d.eventsNamed("demandResponse").isEmpty(), "only on units that report it"
     }
 
     void testUsageFailureWarnsOnceThenRecovers() {

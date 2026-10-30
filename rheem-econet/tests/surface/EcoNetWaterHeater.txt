@@ -20,6 +20,9 @@ attribute tankHealth number
 attribute compressorHealth number
 attribute tankHealthStatus string
 attribute compressorHealthStatus string
+attribute demandResponse enum [active, inactive]
+attribute alertCount number
+attribute scheduleStatus string
 attribute energyToday number
 attribute energyLast24Hours number
 attribute waterUsageToday number

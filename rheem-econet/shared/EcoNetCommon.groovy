@@ -16,6 +16,7 @@
 //             List unitsIn(Map equip) — the units in one equipment record that
 //                                       this driver controls ([] if none)
 //             void applyUnit(Map equip) — cache unit details, publish attributes
+//   attributes alertCount, scheduleStatus — sent here for every unit that reports them
 // ---------------------------------------------------------------------------
 
 @Field String REST_BASE     = "https://rheem.rheemconnect.com/api/v/1"
@@ -24,6 +25,14 @@
 @Field Integer LOGIN_RETRY_MIN = 120    // seconds; doubles with each failed login…
 @Field Integer LOGIN_RETRY_MAX = 3600   // …up to this cap
 @Field Integer POLL_FAILURE_ERROR_AFTER = 1800   // seconds of failed polls before it's logged as an error
+@Field Integer COMMAND_CONFIRM_AFTER    = 45     // seconds a unit gets to report a command's change
+
+// Plain words for the fields commands change, for the "didn't take effect" warning
+@Field Map FIELD_WORDS = [
+    "@AWAY": "away mode", "@MODE": "mode", "@ENABLED": "on/off", "@SETPOINT": "setpoint",
+    "@HEATSETPOINT": "heating setpoint", "@COOLSETPOINT": "cooling setpoint",
+    "@FANSPEED": "fan speed", "@FANMODE": "fan mode", "@DEHUMSETPOINT": "dehumidifier setpoint",
+]
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -340,7 +349,84 @@ void parseLocations(List locations) {
         state.remove("unavailableLogged")
         log.info "${LOG_TAG}: ${UNIT_NOUN} ${maskId(unitId(equip))} is reporting normally again."
     }
+    if (!state.fieldsLogged) {
+        state.fieldsLogged = true
+        logFields(equip)
+    }
     applyUnit(equip)
+    applyCommonAttributes(equip)
+    checkCommandApplied(equip)
+}
+
+// Attributes every EcoNet unit may report, thermostat or water heater
+void applyCommonAttributes(Map equip) {
+    // Active alerts, as a count. The app shows their text, which the API doesn't send.
+    def alerts = equip["@ALERTCOUNT"]
+    if (alerts != null && alerts.toString().isInteger()) sendEvent(name: "alertCount", value: alerts as Integer)
+
+    // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
+    // has one. Empty means no schedule, and an empty event would be dropped.
+    def schedule = equip["@SCHEDULESTATUS"]
+    if (schedule instanceof Map) schedule = schedule.value
+    if (schedule != null) sendEvent(name: "scheduleStatus", value: schedule.toString().trim() ?: "none")
+}
+
+// Once a session, at debug level: every field this unit reports and its value, so a
+// new unit can be checked against the app and its other fields understood. The
+// unit's name is left out, and any identifier inside a value is masked, because
+// people paste these logs into the forum.
+void logFields(Map equip) {
+    def fields = equip.keySet().findAll { it.toString().startsWith("@") }.sort()
+    logDebug "Fields reported: ${fields}"
+    def ids = [equip.serial_number, equip.device_name, state.accountId].findAll { it }*.toString()
+    fields.findAll { it != "@NAME" }.each { k ->
+        def text = JsonOutput.toJson(equip[k])
+        ids.each { id -> text = text.replace(id, maskId(id)) }
+        logDebug "Field ${k} = ${text}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Did the command take effect?
+//
+// Rheem accepting a command only means it reached the cloud. Some units ignore
+// some settings: a Gen 4 heat pump water heater accepted away mode and never
+// changed. The driver shows a command's result straight away, so without this
+// the tile would quietly flip back on the next poll. Each command's fields are
+// remembered, and the polls after it compare them with what the unit reports.
+// ---------------------------------------------------------------------------
+void expectCommand(Map fields) {
+    state.expected = [fields: fields, at: now(), rechecked: false]
+}
+
+void checkCommandApplied(Map equip) {
+    def expected = state.expected as Map
+    if (!expected) return
+    def pending = (expected.fields as Map).findAll { k, v -> fieldValue(equip[k])?.toString() != v?.toString() }
+    if (!pending) {
+        state.remove("expected")
+        return
+    }
+    int seconds = ((now() - (expected.at as Long)) / 1000) as int
+    if (seconds < COMMAND_CONFIRM_AFTER) {
+        // Too soon to call: look again once the unit has had time
+        if (!expected.rechecked) {
+            expected.rechecked = true
+            state.expected = expected
+            runIn(COMMAND_CONFIRM_AFTER + 15, "fetchEquipment")
+        }
+        return
+    }
+    def what = pending.keySet().collect { FIELD_WORDS[it] ?: it }.unique().join(" and ")
+    log.warn "${LOG_TAG}: the ${UNIT_NOUN} didn't take the change to ${what}. Rheem accepted the command, but " +
+             "${seconds} seconds later the ${UNIT_NOUN} still reports the old setting, so the device shows that instead. " +
+             "Some units ignore some settings."
+    state.remove("expected")
+}
+
+// A field's current value, whether the API sends it bare or as {value: …}
+def fieldValue(def field) {
+    return (field instanceof Map) ? field.value : field
 }
 
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
@@ -559,6 +645,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
     }
     if (ok) {
         logDebug "Command published OK: ${fields}"
+        expectCommand(fields)
         // Re-poll after 5 s to confirm the device accepted the change
         runIn(5, "fetchEquipment")
     }

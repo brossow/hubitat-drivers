@@ -8,8 +8,13 @@ attribute runningState string
 attribute fanSpeed string
 attribute online enum [true, false]
 attribute awayMode enum [away, home]
+attribute alertCount number
+attribute scheduleStatus string
+attribute dehumidifierSetpoint number
+attribute dehumidifier enum [enabled, disabled]
 command setFanSpeed [Fan Speed:ENUM[auto, low, medium, high, max]]
 command setAwayMode [Away Mode:ENUM[away, home]]
+command setDehumidifierSetpoint [Humidity:NUMBER]
 command fanOnly
 input email text required
 input password password required

@@ -19,6 +19,7 @@ class FakeEcoNet {
     Integer pollStatus = null
     Integer pollFailTimes = null       // null = every poll fails while pollStatus is set
     Integer publishStatus = null
+    boolean applyCommands = false      // true: a published command changes the unit, as a real one would
     Exception networkError = null
     Exception pollError = null         // thrown by polls only, e.g. a timeout once logged in
     boolean pollUnsuccessful = false   // 200 with success=false
@@ -71,9 +72,22 @@ class FakeEcoNet {
             def outer = new JsonSlurper().parseText(params.body as String)
             def payload = new JsonSlurper().parseText(outer.body as String)
             published << [topic: outer.topic, payload: payload]
+            if (applyCommands) apply(payload as Map)
             return [status: 200, data: "OK"]
         }
         throw new IllegalArgumentException("unexpected URI ${uri}")
+    }
+
+    // Write a command's fields into the unit it names, as the cloud reports them back
+    void apply(Map payload) {
+        def units = locations.collectMany { loc -> loc.equiptments.collectMany { e -> [e] + (e.zoning_devices ?: []) } }
+        def unit = units.find { it.device_name == payload.device_name }
+        if (!unit) return
+        payload.each { k, v ->
+            if (!k.toString().startsWith("@")) return
+            if (unit[k] instanceof Map) unit[k].value = v
+            else unit[k] = v
+        }
     }
 
     static Map resp(int status, Object data) {

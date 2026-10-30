@@ -910,12 +910,12 @@ void applyCommonAttributes(Map equip) {
     def alerts = equip["@ALERTCOUNT"]
     if (alerts != null && alerts.toString().isInteger()) sendEvent(name: "alertCount", value: alerts as Integer)
 
-    // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
-    // has one. Empty means no schedule, and an empty event would be dropped.
     // Wi-Fi signal strength comes only with live updates; the REST poll never has it
     def signal = fieldValue(equip["@SIGNAL"])
     if (signal != null && signal.toString().isInteger()) sendEvent(name: "wifiSignal", value: signal as Integer, unit: "dBm")
 
+    // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
+    // has one. Empty means no schedule, and an empty event would be dropped.
     def schedule = equip["@SCHEDULESTATUS"]
     if (schedule instanceof Map) schedule = schedule.value
     if (schedule != null) sendEvent(name: "scheduleStatus", value: schedule.toString().trim() ?: "none")
@@ -1014,7 +1014,14 @@ def mqttClientStatus(String status) {
     logDebug "Live updates: ${status}"
     if (!settings.liveUpdates) return
     def s = status?.toLowerCase() ?: ""
-    if (s.startsWith("error") || s.contains("lost") || s.contains("disconnect")) liveFailed(status)
+    if (!(s.startsWith("error") || s.contains("lost") || s.contains("disconnect"))) return
+    // A late report of a connection the driver itself replaced (a new session token
+    // means disconnect, then connect) is not an outage
+    if (liveIsConnected()) {
+        logDebug "Live updates: '${status}' while connected — ignored"
+        return
+    }
+    liveFailed(status)
 }
 
 /** Hubitat delivers each MQTT message here. */

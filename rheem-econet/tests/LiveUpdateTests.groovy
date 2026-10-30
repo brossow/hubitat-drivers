@@ -162,4 +162,14 @@ class LiveUpdateTests {
             }
         }
     }
+
+    void testALateDisconnectReportWhileConnectedIsIgnored() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.exec("mqttClientStatus", "Status: Disconnected")   // the old connection, after a reconnect
+            assert ctx.d.runInsFor("liveConnect").isEmpty(), k.file
+            assert ctx.d.current("liveUpdateStatus") == "connected"
+            assert ctx.d.log.at("warn").isEmpty()
+        }
+    }
 }

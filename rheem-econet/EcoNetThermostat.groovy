@@ -148,18 +148,18 @@ List unitsIn(Map equip) {
 
 void applyUnit(Map equip) {
     // Mode and fan enum text, for sending commands
-    state.modeEnumText       = equip["@MODE"]?.constraints?.enumText
-    state.fanSpeedEnumText   = equip["@FANSPEED"]?.constraints?.enumText
-    state.fanModeEnumText    = equip["@FANMODE"]?.constraints?.enumText
+    state.modeEnumText       = enumTextOf(equip["@MODE"])
+    state.fanSpeedEnumText   = enumTextOf(equip["@FANSPEED"])
+    state.fanModeEnumText    = enumTextOf(equip["@FANMODE"])
 
     // Setpoint limits and deadband
-    state.heatSpLow  = equip["@HEATSETPOINT"]?.constraints?.lowerLimit
-    state.heatSpHigh = equip["@HEATSETPOINT"]?.constraints?.upperLimit
-    state.coolSpLow  = equip["@COOLSETPOINT"]?.constraints?.lowerLimit
-    state.coolSpHigh = equip["@COOLSETPOINT"]?.constraints?.upperLimit
-    state.deadband   = equip["@DEADBAND"]?.value ?: 2
-    state.dehumLow   = equip["@DEHUMSETPOINT"]?.constraints?.lowerLimit
-    state.dehumHigh  = equip["@DEHUMSETPOINT"]?.constraints?.upperLimit
+    state.heatSpLow  = constraintsOf(equip["@HEATSETPOINT"])?.lowerLimit
+    state.heatSpHigh = constraintsOf(equip["@HEATSETPOINT"])?.upperLimit
+    state.coolSpLow  = constraintsOf(equip["@COOLSETPOINT"])?.lowerLimit
+    state.coolSpHigh = constraintsOf(equip["@COOLSETPOINT"])?.upperLimit
+    state.deadband   = intField(equip["@DEADBAND"]) ?: 2
+    state.dehumLow   = constraintsOf(equip["@DEHUMSETPOINT"])?.lowerLimit
+    state.dehumHigh  = constraintsOf(equip["@DEHUMSETPOINT"])?.upperLimit
 
     updateAttributes(equip)
 }
@@ -171,19 +171,19 @@ void updateAttributes(Map equip) {
     def unit = tempUnitLabel()
 
     // Current temperature (ambient reading from thermostat sensor)
-    def currentTemp = equip["@SETPOINT"]?.value
+    def currentTemp = intField(equip["@SETPOINT"])
     if (currentTemp != null) sendEvent(name: "temperature", value: toDisplayTemp(currentTemp as Integer), unit: unit)
 
     // Target setpoints
-    def coolSP = equip["@COOLSETPOINT"]?.value
+    def coolSP = intField(equip["@COOLSETPOINT"])
     if (coolSP != null) sendEvent(name: "coolingSetpoint", value: toDisplayTemp(coolSP as Integer), unit: unit)
 
-    def heatSP = equip["@HEATSETPOINT"]?.value
+    def heatSP = intField(equip["@HEATSETPOINT"])
     if (heatSP != null) sendEvent(name: "heatingSetpoint", value: toDisplayTemp(heatSP as Integer), unit: unit)
 
     // HVAC mode
-    def modeIndex   = equip["@MODE"]?.value
-    def modeTexts   = equip["@MODE"]?.constraints?.enumText ?: state.modeEnumText
+    def modeIndex   = intField(equip["@MODE"])
+    def modeTexts   = enumTextOf(equip["@MODE"]) ?: state.modeEnumText
     def hubMode     = null
     if (modeIndex != null && modeTexts && modeIndex < modeTexts.size()) {
         def econetKey  = modeTexts[modeIndex].trim().replace(" ", "").toUpperCase()
@@ -210,15 +210,15 @@ void updateAttributes(Map equip) {
 
     // thermostatSetpoint — the active target temperature based on current mode
     if (hubMode == "heat" || hubMode == "emergency heat") {
-        def hSP = equip["@HEATSETPOINT"]?.value
+        def hSP = intField(equip["@HEATSETPOINT"])
         if (hSP != null) sendEvent(name: "thermostatSetpoint", value: toDisplayTemp(hSP as Integer), unit: unit)
     } else if (hubMode == "cool") {
-        def cSP = equip["@COOLSETPOINT"]?.value
+        def cSP = intField(equip["@COOLSETPOINT"])
         if (cSP != null) sendEvent(name: "thermostatSetpoint", value: toDisplayTemp(cSP as Integer), unit: unit)
     } else if (hubMode == "auto") {
         // Report midpoint of heat/cool setpoints as a single reference value
-        def hSP = equip["@HEATSETPOINT"]?.value
-        def cSP = equip["@COOLSETPOINT"]?.value
+        def hSP = intField(equip["@HEATSETPOINT"])
+        def cSP = intField(equip["@COOLSETPOINT"])
         if (hSP != null && cSP != null) {
             sendEvent(name: "thermostatSetpoint", value: toDisplayTemp(Math.round((hSP + cSP) / 2) as Integer), unit: unit)
         }
@@ -247,8 +247,8 @@ void updateAttributes(Map equip) {
     }
 
     // Fan speed
-    def fanSpeedIndex = equip["@FANSPEED"]?.value
-    def fanSpeedTexts = equip["@FANSPEED"]?.constraints?.enumText ?: state.fanSpeedEnumText
+    def fanSpeedIndex = intField(equip["@FANSPEED"])
+    def fanSpeedTexts = enumTextOf(equip["@FANSPEED"]) ?: state.fanSpeedEnumText
     if (fanSpeedIndex != null && fanSpeedTexts && fanSpeedIndex < fanSpeedTexts.size()) {
         def econetFan = fanKey(fanSpeedTexts[fanSpeedIndex] as String)
         def hubFan    = ECONET_FAN_TO_HUB[econetFan] ?: "auto"
@@ -269,15 +269,15 @@ void updateAttributes(Map equip) {
 
     // Fan mode, on units that expose it: setThermostatFanMode() writes @FANMODE, so
     // reading the speed instead would flip the tile back on the next poll.
-    def fanModeIndex = equip["@FANMODE"]?.value
-    def fanModeTexts = equip["@FANMODE"]?.constraints?.enumText ?: state.fanModeEnumText
+    def fanModeIndex = intField(equip["@FANMODE"])
+    def fanModeTexts = enumTextOf(equip["@FANMODE"]) ?: state.fanModeEnumText
     if (fanModeIndex != null && fanModeTexts && fanModeIndex < fanModeTexts.size()) {
         def key = (fanModeTexts[fanModeIndex] as String).trim().replace(" ", "_").replace("/", "_").toUpperCase()
         sendEvent(name: "thermostatFanMode", value: (key == "AUTO") ? "auto" : "circulate")
     }
 
     // Humidity
-    def humidity = equip["@HUMIDITY"]?.value
+    def humidity = intField(equip["@HUMIDITY"])
     if (humidity != null) sendEvent(name: "humidity", value: humidity, unit: "%")
 
     // Online status
@@ -299,7 +299,7 @@ void updateAttributes(Map equip) {
     def dehumEnable = equip["@DEHUMENABLE"]
     if (dehumEnable instanceof Map && dehumEnable.constraints != null && dehumEnable.value != null) {
         sendEvent(name: "dehumidifier", value: dehumEnable.value.toString() == "1" ? "enabled" : "disabled")
-        def dehumSP = equip["@DEHUMSETPOINT"]?.value
+        def dehumSP = fieldValue(equip["@DEHUMSETPOINT"])
         if (dehumSP != null && dehumSP.toString().isNumber()) {
             sendEvent(name: "dehumidifierSetpoint", value: dehumSP.toString() as BigDecimal, unit: "%")
         }
@@ -759,7 +759,7 @@ def fetchEquipment() {
                 def data = resp.data
                 if (data?.success) {
                     pollSucceeded()
-                    parseLocations(data.results.locations)
+                    readLocations(data.results?.locations)
                 } else {
                     pollFailed("EcoNet returned success=false")
                 }
@@ -810,6 +810,23 @@ void pollSucceeded() {
     state.remove("pollFailures")
     state.remove("pollFailingSince")
     state.remove("pollFailureReported")
+}
+
+// A unit sending something the driver can't read is a bug to report, not a network
+// failure: inside the poll's error handling it used to look like "couldn't reach
+// EcoNet". Say what it is, once per kind of error, and keep the last readings.
+void readLocations(def locations) {
+    try {
+        parseLocations((locations instanceof List) ? locations as List : [])
+        state.remove("readErrorLogged")
+    } catch (Exception e) {
+        def what = "${e.class.simpleName}: ${e.message}".toString()
+        if (state.readErrorLogged != what) {
+            state.readErrorLogged = what
+            log.error "${LOG_TAG}: couldn't read this ${UNIT_NOUN}'s data (${scrub(what)}). Please report this in the " +
+                      "community thread with a debug log — the device keeps its last readings meanwhile."
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,6 +1147,27 @@ def fieldValue(def field) {
     return (field instanceof Map) ? field.value : field
 }
 
+// Readers for structured fields that tolerate any shape: units nobody has tested
+// may send a bare value, an empty string or an empty map where a record is expected.
+Map constraintsOf(def field) {
+    return (field instanceof Map && field.constraints instanceof Map) ? field.constraints as Map : null
+}
+
+List enumTextOf(def field) {
+    def texts = constraintsOf(field)?.enumText
+    return (texts instanceof List) ? texts as List : null
+}
+
+/** A field's value as a whole number, or null when it isn't a number. */
+Integer intField(def field) {
+    def v = fieldValue(field)
+    if (v == null || v instanceof Boolean) return null
+    def s = v.toString().trim()
+    if (s.isInteger()) return s as Integer
+    if (s.isNumber()) return (s as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    return null
+}
+
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
 boolean selectionMatches(def equip) {
     def wanted = normalizeSerial(settings.deviceSerial?.trim())
@@ -1180,7 +1218,7 @@ String unitId(def equip) {
 }
 
 String unitName(def equip) {
-    def name = equip ? equip["@NAME"]?.value : null
+    def name = equip ? fieldValue(equip["@NAME"]) : null
     return (name ?: equip?.device_name ?: "unnamed").toString()
 }
 

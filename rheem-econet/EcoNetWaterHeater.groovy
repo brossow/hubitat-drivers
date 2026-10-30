@@ -180,9 +180,9 @@ void applyUnit(Map equip) {
     state.genericType   = equip["@TYPE"]   // e.g. gasWaterHeater, tanklessWaterHeater, heatPumpWaterHeater
     state.supportsMode  = (equip["@MODE"] != null)
     state.supportsOnOff = (equip["@ENABLED"] != null)
-    state.modeEnumText  = equip["@MODE"]?.constraints?.enumText
-    state.setpointLow   = equip["@SETPOINT"]?.constraints?.lowerLimit
-    state.setpointHigh  = equip["@SETPOINT"]?.constraints?.upperLimit
+    state.modeEnumText  = enumTextOf(equip["@MODE"])
+    state.setpointLow   = constraintsOf(equip["@SETPOINT"])?.lowerLimit
+    state.setpointHigh  = constraintsOf(equip["@SETPOINT"])?.upperLimit
 
     updateAttributes(equip)
 
@@ -201,7 +201,7 @@ void updateAttributes(Map equip) {
     def unit = tempUnitLabel()
 
     // Setpoint (water temperature target)
-    def sp = equip["@SETPOINT"]?.value
+    def sp = intField(equip["@SETPOINT"])
     if (sp != null) {
         def disp = toDisplayTemp(sp as Integer)
         sendEvent(name: "heatingSetpoint",    value: disp, unit: unit)
@@ -504,11 +504,11 @@ def resolveModeDisplay(Map equip) {
     def genericType   = equip["@TYPE"] as String
 
     // If device uses @ENABLED and it's currently off, short-circuit
-    if (supportsOnOff && equip["@ENABLED"]?.value == 0) return "off"
+    if (supportsOnOff && fieldValue(equip["@ENABLED"]) == 0) return "off"
 
     if (supportsMode) {
-        def enumText  = equip["@MODE"]?.constraints?.enumText
-        def modeIndex = equip["@MODE"]?.value
+        def enumText  = enumTextOf(equip["@MODE"])
+        def modeIndex = intField(equip["@MODE"])
         if (enumText && modeIndex != null && modeIndex < enumText.size()) {
             return modeTextToDisplay(enumText[modeIndex] as String, genericType)
         }
@@ -532,7 +532,7 @@ def buildSupportedModes(Map equip) {
     def genericType   = equip["@TYPE"] as String
 
     if (supportsMode) {
-        equip["@MODE"]?.constraints?.enumText?.each { text ->
+        enumTextOf(equip["@MODE"])?.each { text ->
             def display = modeTextToDisplay(text as String, genericType)
             if (display && !modes.contains(display)) modes << display
         }
@@ -952,7 +952,7 @@ def fetchEquipment() {
                 def data = resp.data
                 if (data?.success) {
                     pollSucceeded()
-                    parseLocations(data.results.locations)
+                    readLocations(data.results?.locations)
                 } else {
                     pollFailed("EcoNet returned success=false")
                 }
@@ -1003,6 +1003,23 @@ void pollSucceeded() {
     state.remove("pollFailures")
     state.remove("pollFailingSince")
     state.remove("pollFailureReported")
+}
+
+// A unit sending something the driver can't read is a bug to report, not a network
+// failure: inside the poll's error handling it used to look like "couldn't reach
+// EcoNet". Say what it is, once per kind of error, and keep the last readings.
+void readLocations(def locations) {
+    try {
+        parseLocations((locations instanceof List) ? locations as List : [])
+        state.remove("readErrorLogged")
+    } catch (Exception e) {
+        def what = "${e.class.simpleName}: ${e.message}".toString()
+        if (state.readErrorLogged != what) {
+            state.readErrorLogged = what
+            log.error "${LOG_TAG}: couldn't read this ${UNIT_NOUN}'s data (${scrub(what)}). Please report this in the " +
+                      "community thread with a debug log — the device keeps its last readings meanwhile."
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1323,6 +1340,27 @@ def fieldValue(def field) {
     return (field instanceof Map) ? field.value : field
 }
 
+// Readers for structured fields that tolerate any shape: units nobody has tested
+// may send a bare value, an empty string or an empty map where a record is expected.
+Map constraintsOf(def field) {
+    return (field instanceof Map && field.constraints instanceof Map) ? field.constraints as Map : null
+}
+
+List enumTextOf(def field) {
+    def texts = constraintsOf(field)?.enumText
+    return (texts instanceof List) ? texts as List : null
+}
+
+/** A field's value as a whole number, or null when it isn't a number. */
+Integer intField(def field) {
+    def v = fieldValue(field)
+    if (v == null || v instanceof Boolean) return null
+    def s = v.toString().trim()
+    if (s.isInteger()) return s as Integer
+    if (s.isNumber()) return (s as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    return null
+}
+
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
 boolean selectionMatches(def equip) {
     def wanted = normalizeSerial(settings.deviceSerial?.trim())
@@ -1373,7 +1411,7 @@ String unitId(def equip) {
 }
 
 String unitName(def equip) {
-    def name = equip ? equip["@NAME"]?.value : null
+    def name = equip ? fieldValue(equip["@NAME"]) : null
     return (name ?: equip?.device_name ?: "unnamed").toString()
 }
 

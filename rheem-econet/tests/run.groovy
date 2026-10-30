@@ -7,7 +7,7 @@
  *
  * Usage: tests/run.sh [name-filter]
  */
-def suites = [SelectionTests, LoginTests, ThermostatTests, WaterHeaterTests, CommonTests, LiveUpdateTests, LogPrivacyTests, SurfaceTests]
+def suites = [SelectionTests, LoginTests, ThermostatTests, WaterHeaterTests, CommonTests, LiveUpdateTests, RobustnessTests, LogPrivacyTests, SurfaceTests]
 def filter = args ? args[0] : null
 
 int passed = 0

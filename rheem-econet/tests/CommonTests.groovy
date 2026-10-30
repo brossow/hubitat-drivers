@@ -97,4 +97,20 @@ class CommonTests {
         ctx.d.exec("fetchEquipment")
         assert ctx.d.log.at("warn").any { it.contains("heating setpoint and cooling setpoint") }
     }
+
+    void testUnreadableDataIsReportedAsSuchNotAsANetworkFailure() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            def before = new LinkedHashMap(ctx.d.device.current)
+            ctx.d.log.clear()
+            ctx.api.locations = [[name: "Home", equiptments: "garbage"]]
+            ctx.d.exec("fetchEquipment")
+            ctx.d.exec("fetchEquipment")
+            def errors = ctx.d.log.at("error")
+            assert errors.size() == 1, "${k.file}: once, not every poll"
+            assert errors[0].contains("couldn't read this") && errors[0].contains("Please report this")
+            assert !ctx.d.log.all().any { it.contains("couldn't reach EcoNet") }
+            assert ctx.d.device.current == before, "last readings kept"
+        }
+    }
 }

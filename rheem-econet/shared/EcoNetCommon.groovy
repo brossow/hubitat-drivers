@@ -236,7 +236,7 @@ def fetchEquipment() {
                 def data = resp.data
                 if (data?.success) {
                     pollSucceeded()
-                    parseLocations(data.results.locations)
+                    readLocations(data.results?.locations)
                 } else {
                     pollFailed("EcoNet returned success=false")
                 }
@@ -287,6 +287,23 @@ void pollSucceeded() {
     state.remove("pollFailures")
     state.remove("pollFailingSince")
     state.remove("pollFailureReported")
+}
+
+// A unit sending something the driver can't read is a bug to report, not a network
+// failure: inside the poll's error handling it used to look like "couldn't reach
+// EcoNet". Say what it is, once per kind of error, and keep the last readings.
+void readLocations(def locations) {
+    try {
+        parseLocations((locations instanceof List) ? locations as List : [])
+        state.remove("readErrorLogged")
+    } catch (Exception e) {
+        def what = "${e.class.simpleName}: ${e.message}".toString()
+        if (state.readErrorLogged != what) {
+            state.readErrorLogged = what
+            log.error "${LOG_TAG}: couldn't read this ${UNIT_NOUN}'s data (${scrub(what)}). Please report this in the " +
+                      "community thread with a debug log — the device keeps its last readings meanwhile."
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -607,6 +624,27 @@ def fieldValue(def field) {
     return (field instanceof Map) ? field.value : field
 }
 
+// Readers for structured fields that tolerate any shape: units nobody has tested
+// may send a bare value, an empty string or an empty map where a record is expected.
+Map constraintsOf(def field) {
+    return (field instanceof Map && field.constraints instanceof Map) ? field.constraints as Map : null
+}
+
+List enumTextOf(def field) {
+    def texts = constraintsOf(field)?.enumText
+    return (texts instanceof List) ? texts as List : null
+}
+
+/** A field's value as a whole number, or null when it isn't a number. */
+Integer intField(def field) {
+    def v = fieldValue(field)
+    if (v == null || v instanceof Boolean) return null
+    def s = v.toString().trim()
+    if (s.isInteger()) return s as Integer
+    if (s.isNumber()) return (s as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    return null
+}
+
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
 boolean selectionMatches(def equip) {
     def wanted = normalizeSerial(settings.deviceSerial?.trim())
@@ -657,7 +695,7 @@ String unitId(def equip) {
 }
 
 String unitName(def equip) {
-    def name = equip ? equip["@NAME"]?.value : null
+    def name = equip ? fieldValue(equip["@NAME"]) : null
     return (name ?: equip?.device_name ?: "unnamed").toString()
 }
 

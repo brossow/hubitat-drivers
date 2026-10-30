@@ -51,6 +51,7 @@ metadata {
             [name: "Fan Speed", type: "ENUM",
              constraints: ["auto", "low", "medium", "high", "max"]]
         ]
+        command "resumeSchedule"   // the app's Resume button: end an override and follow the schedule
         command "setAwayMode", [
             [name: "Away Mode", type: "ENUM", constraints: ["away", "home"]]
         ]
@@ -553,6 +554,11 @@ def findEnumIndex(List list, Closure predicate) {
 @Field String  MQTT_BROKER              = "ssl://rheem.rheemconnect.com:1884"
 @Field Integer LIVE_RETRY_MIN           = 30     // seconds; doubles after each failed connection…
 @Field Integer LIVE_RETRY_MAX           = 900    // …up to this cap
+@Field Integer RESUME_DIALOG_WINDOW     = 60     // seconds a resume's confirmation dialog is accepted for
+
+// Fields that trigger an action rather than hold a setting, so there is nothing to
+// compare afterwards
+@Field List ACTION_FIELDS = ["@SCHEDULERESUME"]
 
 // The selected unit's latest full record, for applying live updates, which carry only
 // the fields that changed. Memory only: the next poll fills it again after a restart.
@@ -1058,7 +1064,7 @@ void applyLiveUpdate(String payload) {
     if (!(update instanceof Map) || !state.deviceId) return
     if (update.device_name?.toString() != state.deviceId?.toString()) return   // another unit on the account
     if (update.dialog != null) {
-        logDebug "Live updates: confirmation dialog from EcoNet ignored: ${scrub(JsonOutput.toJson(update.dialog))}"
+        confirmDialog(update.dialog)
         return
     }
     def record = LIVE_RECORDS[device.id.toString()] as Map
@@ -1069,6 +1075,42 @@ void applyLiveUpdate(String payload) {
     applyUnit(record)
     applyCommonAttributes(record)
     checkCommandApplied(record)
+}
+
+// ---------------------------------------------------------------------------
+// Resume schedule
+//
+// Cancels a manual override, away or vacation included, and returns the unit to its
+// own schedule — the app's "Resume" button. From pyeconet, where it was observed on
+// real hardware: the command is {"@SCHEDULERESUME": "resume"}, and ending an Away
+// event doesn't apply at once — the cloud sends a confirmation dialog ("Continuing
+// will end Away Event") over MQTT and waits for its message to be sent back. That
+// only arrives with live updates on, and it is accepted only while a resume this
+// driver sent is outstanding, never any dialog that happens along.
+// ---------------------------------------------------------------------------
+def resumeSchedule() {
+    logDebug "resumeSchedule()"
+    if (device.currentValue("scheduleStatus") == null) {
+        log.error "${LOG_TAG}: this ${UNIT_NOUN} doesn't report a schedule, so there's nothing to resume"
+        return
+    }
+    if (!publishCommand(["@SCHEDULERESUME": "resume"])) return
+    state.resumeSentAt = now()
+    if (!settings.liveUpdates) {
+        logDebug "Resume sent. Ending an Away event also needs EcoNet's confirmation, which only arrives with live updates on."
+    }
+}
+
+void confirmDialog(def dialog) {
+    def message = (dialog instanceof Map) ? dialog.message : null
+    def sent = state.resumeSentAt as Long
+    if (sent && now() - sent <= RESUME_DIALOG_WINDOW * 1000L && message instanceof Map) {
+        state.remove("resumeSentAt")
+        logDebug "Live updates: confirming EcoNet's dialog for the resume just sent"
+        publishCommand(message as Map)
+    } else {
+        logDebug "Live updates: confirmation dialog from EcoNet not accepted: ${scrub(JsonOutput.toJson(dialog))}"
+    }
 }
 
 /** Merge an update's fields into a record, as pyeconet does. Returns what changed. */
@@ -1384,7 +1426,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
     }
     if (ok) {
         logDebug "Command published OK: ${fields}"
-        expectCommand(fields)
+        if (!fields.keySet().any { it in ACTION_FIELDS }) expectCommand(fields)
         // Re-poll after 5 s to confirm the device accepted the change
         runIn(5, "fetchEquipment")
     }

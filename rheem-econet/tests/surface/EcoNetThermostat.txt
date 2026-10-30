@@ -17,6 +17,7 @@ attribute dehumidifier enum [enabled, disabled]
 attribute screenLock enum [locked, unlocked]
 attribute beep enum [enabled, disabled]
 command setFanSpeed [Fan Speed:ENUM[auto, low, medium, high, max]]
+command resumeSchedule
 command setAwayMode [Away Mode:ENUM[away, home]]
 command setDehumidifierSetpoint [Humidity:NUMBER]
 command fanOnly

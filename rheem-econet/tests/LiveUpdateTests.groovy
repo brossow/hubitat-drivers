@@ -172,4 +172,59 @@ class LiveUpdateTests {
             assert ctx.d.log.at("warn").isEmpty()
         }
     }
+
+    // ---- resume schedule ------------------------------------------------------------------
+
+    static Map withSchedule(Map kind, Map settings = [liveUpdates: true]) {
+        def record = kind.make([:])
+        record["@SCHEDULESTATUS"] = "Schedule overridden"
+        def ctx = Fixtures.connected(kind.file, Fixtures.account([record]), settings)
+        ctx.d.exec("initialize")
+        ctx.unit = record
+        ctx.mqtt = ctx.d.interfaces.mqtt
+        return ctx
+    }
+
+    void testResumeScheduleSendsTheAppsCommand() {
+        KINDS.each { k ->
+            def ctx = withSchedule(k, [:])
+            ctx.d.exec("resumeSchedule")
+            assert ctx.api.lastCommand() == ["@SCHEDULERESUME": "resume"], k.file
+            assert !ctx.d.state.containsKey("expected"), "an action, not a setting to check"
+        }
+    }
+
+    void testResumeConfirmsTheCloudsDialogOnlyWhenItAskedForOne() {
+        KINDS.each { k ->
+            def ctx = withSchedule(k)
+            def confirm = ["@SCHEDULERESUME": "resume", confirm: true]
+            send(ctx, [dialog: [message: confirm]])   // nobody asked: not accepted
+            assert ctx.api.published.isEmpty(), k.file
+            ctx.d.exec("resumeSchedule")
+            send(ctx, [dialog: [message: confirm, title: "Continuing will end Away Event"]])
+            assert ctx.api.published.size() == 2
+            assert ctx.api.lastCommand() == confirm
+            send(ctx, [dialog: [message: confirm]])   // once only
+            assert ctx.api.published.size() == 2
+        }
+    }
+
+    void testAResumeDialogArrivingLateIsNotAccepted() {
+        KINDS.each { k ->
+            def ctx = withSchedule(k)
+            ctx.d.exec("resumeSchedule")
+            ctx.d.advance(120_000)
+            send(ctx, [dialog: [message: ["@SCHEDULERESUME": "resume"]]])
+            assert ctx.api.published.size() == 1, k.file
+        }
+    }
+
+    void testNoScheduleNothingToResume() {
+        KINDS.each { k ->
+            def ctx = start(k, [:])
+            ctx.d.exec("resumeSchedule")
+            assert ctx.api.published.isEmpty(), k.file
+            assert ctx.d.log.at("error").any { it.contains("nothing to resume") }
+        }
+    }
 }

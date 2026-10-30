@@ -175,6 +175,8 @@ Besides the standard `Thermostat` attributes:
 | `wifiSignal` | dBm | The unit's Wi-Fi signal. Only with live updates on, because Rheem sends it no other way |
 | `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
+`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override and puts the unit back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection.
+
 In auto mode the thermostat itself decides when to start heating or cooling, and it can wait for a bigger gap from the setpoint than it does in heat or cool mode.
 
 ### Preferences
@@ -244,6 +246,8 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `scheduleStatus` | text | The heater's own schedule, e.g. `Following Schedule` or `Schedule overridden`; `none` if it has no schedule |
 | `wifiSignal` | dBm | Only with live updates on, because Rheem sends it no other way |
 | `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
+
+`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override, away or vacation included, and puts the heater back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection.
 
 The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Water use is reported where the heater measures it.
 

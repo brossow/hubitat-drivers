@@ -167,6 +167,8 @@ Besides the standard `Thermostat` attributes:
 | `runningState` | text | The unit's raw running status, for troubleshooting. Its wording comes from Rheem's firmware and may change — build rules on `thermostatOperatingState` instead |
 | `dehumidifier` | `enabled` / `disabled` | Only on units with a dehumidifier |
 | `dehumidifierSetpoint` | % | Target humidity for the dehumidifier. Only on units with one |
+| `screenLock` | `locked` / `unlocked` | Whether the thermostat's own screen is locked. Only on units that report it |
+| `beep` | `enabled` / `disabled` | The thermostat's key-press beep. Only on units that report it |
 | `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
 | `scheduleStatus` | text | The unit's own schedule, e.g. `Following Schedule` or `Schedule overridden`; `none` if it has no schedule. Only on units that report it |
 | `wifiSignal` | dBm | The unit's Wi-Fi signal. Only with live updates on, because Rheem sends it no other way |

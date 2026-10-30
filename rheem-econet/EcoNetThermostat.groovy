@@ -44,6 +44,8 @@ metadata {
         attribute "liveUpdateStatus", "enum", ["connected", "reconnecting", "off"]
         attribute "dehumidifierSetpoint", "number"   // %, on units with a dehumidifier
         attribute "dehumidifier",   "enum", ["enabled", "disabled"]
+        attribute "screenLock",     "enum", ["locked", "unlocked"]   // the thermostat's own screen
+        attribute "beep",           "enum", ["enabled", "disabled"]  // key-press beep
 
         command "setFanSpeed", [
             [name: "Fan Speed", type: "ENUM",
@@ -285,6 +287,12 @@ void updateAttributes(Map equip) {
     // Away mode
     def away = equip["@AWAY"]
     if (away != null) sendEvent(name: "awayMode", value: away ? "away" : "home")
+
+    // Screen lock and key beep, read-only, on units that report them (pyeconet reads both)
+    def lock = fieldValue(equip["@SCREENLOCK"])
+    if (lock != null) sendEvent(name: "screenLock", value: lock.toString() == "1" ? "locked" : "unlocked")
+    def beep = fieldValue(equip["@BEEP"])
+    if (beep != null) sendEvent(name: "beep", value: beep.toString() == "1" ? "enabled" : "disabled")
 
     // Dehumidifier, on units that have one: pyeconet treats @DEHUMENABLE without
     // constraints as "no dehumidifier", and so does this

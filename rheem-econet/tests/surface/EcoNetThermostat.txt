@@ -14,6 +14,8 @@ attribute wifiSignal number
 attribute liveUpdateStatus enum [connected, reconnecting, off]
 attribute dehumidifierSetpoint number
 attribute dehumidifier enum [enabled, disabled]
+attribute screenLock enum [locked, unlocked]
+attribute beep enum [enabled, disabled]
 command setFanSpeed [Fan Speed:ENUM[auto, low, medium, high, max]]
 command setAwayMode [Away Mode:ENUM[away, home]]
 command setDehumidifierSetpoint [Humidity:NUMBER]

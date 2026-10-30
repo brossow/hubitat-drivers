@@ -306,4 +306,16 @@ class ThermostatTests {
         ctx.d.exec("initialize")
         assert ctx.d.eventsNamed("dehumidifier").isEmpty()
     }
+
+    void testScreenLockAndBeep() {
+        def t = Fixtures.thermostat()
+        t["@SCREENLOCK"] = [value: 1]
+        t["@BEEP"] = [value: 0]
+        def ctx = Fixtures.connected(FILE, Fixtures.account([t]))
+        ctx.d.exec("initialize")
+        assert ctx.d.current("screenLock") == "locked"
+        assert ctx.d.current("beep") == "disabled"
+        def plain = start().d
+        assert plain.eventsNamed("screenLock").isEmpty() && plain.eventsNamed("beep").isEmpty()
+    }
 }

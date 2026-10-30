@@ -182,8 +182,8 @@ void applyUnit(Map equip) {
     state.supportsMode  = (equip["@MODE"] != null)
     state.supportsOnOff = (equip["@ENABLED"] != null)
     state.modeEnumText  = enumTextOf(equip["@MODE"])
-    state.setpointLow   = constraintsOf(equip["@SETPOINT"])?.lowerLimit
-    state.setpointHigh  = constraintsOf(equip["@SETPOINT"])?.upperLimit
+    state.setpointLow   = intField(constraintsOf(equip["@SETPOINT"])?.lowerLimit)
+    state.setpointHigh  = intField(constraintsOf(equip["@SETPOINT"])?.upperLimit)
 
     updateAttributes(equip)
 

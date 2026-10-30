@@ -154,13 +154,13 @@ void applyUnit(Map equip) {
     state.fanModeEnumText    = enumTextOf(equip["@FANMODE"])
 
     // Setpoint limits and deadband
-    state.heatSpLow  = constraintsOf(equip["@HEATSETPOINT"])?.lowerLimit
-    state.heatSpHigh = constraintsOf(equip["@HEATSETPOINT"])?.upperLimit
-    state.coolSpLow  = constraintsOf(equip["@COOLSETPOINT"])?.lowerLimit
-    state.coolSpHigh = constraintsOf(equip["@COOLSETPOINT"])?.upperLimit
+    state.heatSpLow  = intField(constraintsOf(equip["@HEATSETPOINT"])?.lowerLimit)
+    state.heatSpHigh = intField(constraintsOf(equip["@HEATSETPOINT"])?.upperLimit)
+    state.coolSpLow  = intField(constraintsOf(equip["@COOLSETPOINT"])?.lowerLimit)
+    state.coolSpHigh = intField(constraintsOf(equip["@COOLSETPOINT"])?.upperLimit)
     state.deadband   = intField(equip["@DEADBAND"]) ?: 2
-    state.dehumLow   = constraintsOf(equip["@DEHUMSETPOINT"])?.lowerLimit
-    state.dehumHigh  = constraintsOf(equip["@DEHUMSETPOINT"])?.upperLimit
+    state.dehumLow   = intField(constraintsOf(equip["@DEHUMSETPOINT"])?.lowerLimit)
+    state.dehumHigh  = intField(constraintsOf(equip["@DEHUMSETPOINT"])?.upperLimit)
 
     updateAttributes(equip)
 }
@@ -187,7 +187,7 @@ void updateAttributes(Map equip) {
     def modeTexts   = enumTextOf(equip["@MODE"]) ?: state.modeEnumText
     def hubMode     = null
     if (modeIndex != null && modeTexts && modeIndex < modeTexts.size()) {
-        def econetKey  = modeTexts[modeIndex].trim().replace(" ", "").toUpperCase()
+        def econetKey  = modeTexts[modeIndex]?.toString()?.trim()?.replace(" ", "")?.toUpperCase()
         hubMode = ECONET_MODE_TO_HUB[econetKey]
         if (hubMode) {
             sendEvent(name: "thermostatMode", value: hubMode)
@@ -204,7 +204,7 @@ void updateAttributes(Map equip) {
 
         // Supported modes list
         def supportedModes = modeTexts.collect { t ->
-            ECONET_MODE_TO_HUB[t.trim().replace(" ", "").toUpperCase()]
+            ECONET_MODE_TO_HUB[t?.toString()?.trim()?.replace(" ", "")?.toUpperCase()]
         }.findAll { it != null }.unique()
         sendEvent(name: "supportedThermostatModes", value: JsonOutput.toJson(supportedModes))
     }
@@ -273,7 +273,7 @@ void updateAttributes(Map equip) {
     def fanModeIndex = intField(equip["@FANMODE"])
     def fanModeTexts = enumTextOf(equip["@FANMODE"]) ?: state.fanModeEnumText
     if (fanModeIndex != null && fanModeTexts && fanModeIndex < fanModeTexts.size()) {
-        def key = (fanModeTexts[fanModeIndex] as String).trim().replace(" ", "_").replace("/", "_").toUpperCase()
+        def key = (fanModeTexts[fanModeIndex] as String)?.trim()?.replace(" ", "_")?.replace("/", "_")?.toUpperCase()
         sendEvent(name: "thermostatFanMode", value: (key == "AUTO") ? "auto" : "circulate")
     }
 
@@ -514,7 +514,7 @@ def setDehumidifierSetpoint(value) {
 /** Returns the index of the first item in list where closure returns true, or null. */
 def findEnumIndex(List list, Closure predicate) {
     for (int i = 0; i < list.size(); i++) {
-        if (predicate(list[i])) return i
+        if (list[i] != null && predicate(list[i].toString())) return i
     }
     return null
 }

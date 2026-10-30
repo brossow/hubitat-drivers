@@ -32,6 +32,8 @@ class RobustnessTests {
         { Map r, String k -> r[k] = [constraints: [:]] },
         { Map r, String k -> r[k] = "unexpected" },
         { Map r, String k -> r[k] = [value: 99, constraints: [enumText: []]] },
+        { Map r, String k -> r[k] = [value: "n/a", constraints: [lowerLimit: "low", upperLimit: "high", enumText: [null, 7]]] },
+        { Map r, String k -> r[k] = [value: 0, constraints: [lowerLimit: 0, upperLimit: 1, enumText: [null, 7]]] },
     ]
 
     static void exercise(Map kind, Map record, String label) {

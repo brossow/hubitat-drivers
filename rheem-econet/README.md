@@ -212,9 +212,11 @@ In auto mode the thermostat itself decides when to start heating or cooling, and
 - Failed logins back off (2 minutes, doubling up to an hour) rather than retrying on every poll; rejected credentials wait the full hour. `refresh()` respects the wait too — Save Preferences to retry immediately
 
 ### Supported Modes
-`off` · `electric` · `energy saving` · `heat pump` · `high demand` · `gas` · `performance` · `vacation`
+`off` · `electric` · `energy saving` · `heat pump` · `high demand` · `gas` · `performance`
 
 Not all modes are available on every device — the `supportedWaterHeaterModes` attribute reflects what the device actually reports. The **Set Water Heater Mode** dropdown always lists every mode above, because Hubitat fixes a command's options for the whole driver and can't narrow them per device. Choosing a mode your heater doesn't offer does nothing to the heater; the driver refuses it and logs an error naming the modes it does offer.
+
+**Vacation is reported, not set.** Many heaters list `vacation` in `supportedWaterHeaterModes`, and the driver shows it when the heater is in vacation, but Rheem refuses it as a command: in the Rheem app a vacation is an event you schedule, not a mode you pick. Schedule it in the app. From a rule, use `off` or `energy saving` instead.
 
 ### Capabilities
 `Switch` · `ThermostatHeatingSetpoint` · `ThermostatOperatingState` · `ThermostatMode` · `EnergyMeter` · `Refresh` · `Initialize`

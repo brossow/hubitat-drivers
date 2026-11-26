@@ -66,7 +66,7 @@ metadata {
         command "setWaterHeaterMode", [[
             name: "Mode", type: "ENUM",
             constraints: ["off", "electric", "energy saving", "heat pump",
-                          "high demand", "gas", "performance", "vacation"]
+                          "high demand", "gas", "performance"]
         ]]
         command "resumeSchedule"   // the app's Resume button: end an override and follow the schedule
         command "setAwayMode", [[
@@ -613,6 +613,14 @@ def setHeatingSetpoint(temp) {
 
 def setWaterHeaterMode(String mode) {
     logDebug "setWaterHeaterMode(${mode})"
+    // Units list Vacation among their modes, but Rheem refuses it as a command (HTTP 403):
+    // in the app a vacation is an event you schedule, not a mode you pick. Home Assistant
+    // doesn't offer it either. It is still reported when the heater is in it.
+    if (mode == "vacation") {
+        log.warn "${LOG_TAG}: vacation can't be set through EcoNet — schedule it in the Rheem app. " +
+                 "From Hubitat, use off or energy saving instead."
+        return
+    }
     def payload = buildModePayload(mode)
     if (payload == null) return   // error already logged in buildModePayload
     if (!publishCommand(payload)) return

@@ -124,12 +124,15 @@ class WaterHeaterTests {
         assert ctx.d.log.at("error").any { it.contains("not found in device modes") }
     }
 
-    void testVacationTurnsTheSwitchOff() {
-        def ctx = start()
+    // Rheem answers a vacation @MODE with 403 (a hybrid heater owner, 2026-11-26):
+    // vacation is scheduled in the app, so the driver refuses it rather than send it.
+    void testVacationIsRefusedNotSent() {
+        def ctx = start([enabled: 1, mode: "Energy Saving"])
         ctx.d.exec("setWaterHeaterMode", "vacation")
-        assert ctx.api.lastCommand() == ["@MODE": 5]
-        assert ctx.d.current("switch") == "off"
-        assert ctx.d.current("thermostatMode") == "off"
+        assert ctx.api.published.isEmpty()
+        assert ctx.d.log.at("warn").any { it.contains("vacation can't be set") }
+        assert ctx.d.current("waterHeaterMode") == "energy saving"
+        assert ctx.d.current("switch") == "on"
     }
 
     void testOnRestoresTheLastActiveMode() {
@@ -230,8 +233,6 @@ class WaterHeaterTests {
         assert json(d.current("supportedWaterHeaterModes")) ==
                ["off", "energy saving", "heat pump", "high demand", "electric", "vacation"]
         assert json(d.current("supportedThermostatModes")) == ["heat", "auto", "emergency heat", "off"]
-        d.exec("setWaterHeaterMode", "vacation")
-        assert ctx.api.lastCommand() == ["@ENABLED": 1, "@MODE": 5]
         d.exec("setWaterHeaterMode", "electric")
         assert ctx.api.lastCommand() == ["@ENABLED": 1, "@MODE": 4], "Electric/Gas is electric on a heat pump"
         d.exec("heat")

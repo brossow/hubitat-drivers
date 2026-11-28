@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Rain Gauge - Hubitat Driver
- * Version: 0.6.1
+ * Version: 0.6.2
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -13,7 +13,8 @@ metadata {
         name: "Netatmo Weather Rain Gauge",
         namespace: "brossow",
         author: "Brent Rossow",
-        description: "Netatmo Weather Station rain gauge"
+        description: "Netatmo Weather Station rain gauge",
+        importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/netatmo-weather-station/NetatmoWeatherRainGauge.groovy"
     ) {
         capability "Sensor"
         capability "Refresh"

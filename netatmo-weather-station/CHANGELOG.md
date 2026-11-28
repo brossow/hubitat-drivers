@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2] - 2026-11-28
+
+Added:
+
+- **The app and all five drivers now declare their import address**, so a manual install can update with Hubitat's **Import** button without pasting each file's address. Nothing changes for Hubitat Package Manager installs. Requested in the community thread.
+
 ## [0.6.1] - 2026-11-04
 
 Fixed:

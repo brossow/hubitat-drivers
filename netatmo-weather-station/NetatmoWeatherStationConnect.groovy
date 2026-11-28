@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Station - Hubitat App
- * Version: 0.6.1
+ * Version: 0.6.2
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -38,7 +38,8 @@ definition(
     iconX2Url: "https://s3.amazonaws.com/smartapp-icons/Partner/netamo-icon-1%402x.png",
     oauth: true,
     singleInstance: true,
-    menu: "Integrations"
+    menu: "Integrations",
+    importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/netatmo-weather-station/NetatmoWeatherStationConnect.groovy"
 )
 
 preferences {
@@ -50,7 +51,7 @@ mappings {
     path("/webhook") { action: [POST: "webhookEvent"] }
 }
 
-private String appVersion() { return "0.6.1" }
+private String appVersion() { return "0.6.2" }
 private String netatmoApiBaseUrl() { return "https://api.netatmo.com" }
 private String netatmoAuthorizePath() { return "/oauth2/authorize" }
 private String netatmoTokenPath() { return "/oauth2/token" }

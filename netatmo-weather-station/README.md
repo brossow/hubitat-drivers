@@ -62,6 +62,10 @@ Manual installation:
 
 This last step is required. Adding the code under **Apps code** only makes the integration *available to install*; it does not create a usable instance. You must add the user integration before you can enter any credentials.
 
+#### Updating a manual install
+
+From version 0.6.2, each file knows where its latest version lives. To update, open the app and each driver in **Apps code** and **Drivers code**, click **Import**, and accept the address that's already filled in, then click **Save**. Update all six files, then open the integration and click **Done**. If you're updating from a version before 0.6.2, paste each file's raw GitHub address once; after that, the address is remembered.
+
 ## Setup
 
 Setup has two stages: create an application on Netatmo's developer website to get a Client ID and Client Secret, then paste those into the integration on your hub. Everything after that happens in Hubitat.

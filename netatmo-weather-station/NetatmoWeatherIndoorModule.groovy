@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Indoor Module - Hubitat Driver
- * Version: 0.5.0
+ * Version: 0.6.2
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -13,7 +13,8 @@ metadata {
         name: "Netatmo Weather Indoor Module",
         namespace: "brossow",
         author: "Brent Rossow",
-        description: "Netatmo Weather Station additional indoor module"
+        description: "Netatmo Weather Station additional indoor module",
+        importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/netatmo-weather-station/NetatmoWeatherIndoorModule.groovy"
     ) {
         capability "Sensor"
         capability "Refresh"

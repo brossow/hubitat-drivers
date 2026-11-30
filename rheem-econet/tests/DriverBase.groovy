@@ -128,20 +128,32 @@ class HubLog {
     void clear() { lines.clear() }
 }
 
-/** Hubitat's MQTT client, recording what the driver asks of it. */
+/**
+ * Hubitat's MQTT client. connect() and publish() are synchronous and throw on
+ * failure, as on the hub. Publishes are handed to `onPublish` (FakeEcoNet records them).
+ */
 class FakeMqtt {
     boolean connected = false
     Exception connectError = null
+    Exception publishError = null
+    String rejectToken = null          // a connect with this token as user name is refused
     List<Map> connects = []
     List<String> subscriptions = []
     int disconnects = 0
+    Closure onPublish = null
 
     void connect(String broker, String clientId, String username, String password) {
         if (connectError) throw connectError
+        if (rejectToken != null && username == rejectToken) throw new Exception("Not authorized to connect (5)")
         connects << [broker: broker, clientId: clientId, username: username, password: password]
         connected = true
     }
     void subscribe(String topic) { subscriptions << topic }
+    void publish(String topic, String payload, int qos, boolean retained) {
+        if (!connected) throw new IllegalStateException("publish while not connected")
+        if (publishError) throw publishError
+        onPublish?.call(topic, payload)
+    }
     boolean isConnected() { connected }
     void disconnect() { connected = false; disconnects++ }
     /** Tests hand parse() JSON of [topic, payload]; the hub's own format is opaque. */

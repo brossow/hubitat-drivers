@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Wind Gauge - Hubitat Driver
- * Version: 0.5.0
+ * Version: 0.6.2
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -13,7 +13,8 @@ metadata {
         name: "Netatmo Weather Wind Gauge",
         namespace: "brossow",
         author: "Brent Rossow",
-        description: "Netatmo Weather Station wind gauge"
+        description: "Netatmo Weather Station wind gauge",
+        importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/netatmo-weather-station/NetatmoWeatherWindGauge.groovy"
     ) {
         capability "Sensor"
         capability "Refresh"

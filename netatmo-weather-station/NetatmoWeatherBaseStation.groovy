@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Base Station - Hubitat Driver
- * Version: 0.5.0
+ * Version: 0.6.2
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -13,7 +13,8 @@ metadata {
         name: "Netatmo Weather Base Station",
         namespace: "brossow",
         author: "Brent Rossow",
-        description: "Netatmo Weather Station base station"
+        description: "Netatmo Weather Station base station",
+        importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/netatmo-weather-station/NetatmoWeatherBaseStation.groovy"
     ) {
         capability "Sensor"
         capability "Refresh"

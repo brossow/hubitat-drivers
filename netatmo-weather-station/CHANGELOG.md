@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.6.2] - 2026-11-28
+
+Added:
+
+- **The app and all five drivers now declare their import address**, so a manual install can update with Hubitat's **Import** button without pasting each file's address. Nothing changes for Hubitat Package Manager installs. Requested in the community thread.
+
+## [0.6.1] - 2026-11-04
+
+Fixed:
+
+- **Turning on webhooks paused scheduled polling for about 35 minutes.** The event Netatmo sends to confirm registration counted as webhooks arriving, so polls stood down and devices stopped updating until the 30-minute fallback ran. Only device events stand polls down now.
+
+Testing: installed and checked on a real hub. Registering, removing and signature checks all work, and scheduled polls keep reading after turning webhooks on. No device event had arrived from Netatmo during that test, even though the station was reporting, so webhooks remain a trial and polling may still be doing the work.
+
+## [0.6.0] - 2026-11-04
+
+Netatmo plans to reduce API rate limits for polling-based integrations from 1 March 2027 and is encouraging a move to webhooks. It hasn't published the new numbers yet, and existing integrations keep working until then.
+
+Fixed:
+
+- **Reaching Netatmo's API limit was treated as a bad token.** Netatmo reports "maximum usage reached" with HTTP 403 and error code 26, and the integration answered every 403 by renewing the token and retrying, which only used more of the allowance. Now that answer, and HTTP 429, make it stop calling Netatmo for as long as `Retry-After` says (at most an hour), or 15 minutes if it doesn't say, and carry on by itself. You stay authorized, and the Polling section shows when requests resume. Other 403 answers that a new token can't fix no longer renew it either.
+
+Changed:
+
+- A rule refreshing several devices together now makes one Netatmo request rather than one per device. A device refresh within 60 seconds of the last read uses that read. Scheduled polls and **Run poll now** always read fresh data.
+- The Polling section now says that Netatmo updates this data about every 10 minutes, so polling faster doesn't get newer values.
+
+Added:
+
+- **Webhooks (beta), off by default.** With **Receive webhooks from Netatmo** turned on, the integration registers with Netatmo's new webhook service. Each webhook's signature is checked, and a valid one prompts a read of your station data, at most once every 5 minutes. Scheduled polls stand down while webhooks are arriving and resume if none has arrived for 30 minutes. Netatmo doesn't document what a weather webhook contains, so the readings still come from the same place as polling, and the page shows the latest webhook with names and IDs hidden.
+
+Testing: this release was checked with the off-hub tests, not on a hub. Webhooks haven't yet run against Netatmo's live service, so whether Netatmo accepts the hub's address and how often events arrive are still unconfirmed. Polling is unaffected if they don't work.
+
 ## [0.5.0] - 2026-10-10
 
 Renamed:

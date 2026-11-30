@@ -33,7 +33,8 @@ class FakeEcoNet {
 
     int authCalls = 0
     int pollCalls = 0
-    List<Map> published = []           // decoded MQTT payloads
+    List<Map> published = []           // decoded MQTT payloads, however they were sent
+    List<Map> restPublished = []       // those that went through the REST bridge
 
     Closure handler() {
         return { Map params -> respond(params) }
@@ -71,11 +72,21 @@ class FakeEcoNet {
             if (publishStatus) throw new HttpResponseException(publishStatus)
             def outer = new JsonSlurper().parseText(params.body as String)
             def payload = new JsonSlurper().parseText(outer.body as String)
-            published << [topic: outer.topic, payload: payload]
+            published << [topic: outer.topic, payload: payload, via: "rest"]
+            restPublished << published[-1]
             if (applyCommands) apply(payload as Map)
             return [status: 200, data: "OK"]
         }
         throw new IllegalArgumentException("unexpected URI ${uri}")
+    }
+
+    /** Wire a driver's MQTT client to this fake, so its publishes are recorded too. */
+    void attach(FakeMqtt mqtt) {
+        mqtt.onPublish = { String topic, String payload ->
+            def decoded = new JsonSlurper().parseText(payload)
+            published << [topic: topic, payload: decoded, via: "mqtt"]
+            if (applyCommands) apply(decoded as Map)
+        }
     }
 
     // Write a command's fields into the unit it names, as the cloud reports them back

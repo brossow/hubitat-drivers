@@ -1,6 +1,6 @@
 /**
  * Rheem EcoNet Water Heater — Hubitat Driver
- * Version: 0.5.1-beta.1
+ * Version: 0.5.1
  *
  * Inspired by the Home Assistant pyeconet integration.
  * Uses the ClearBlade cloud REST API for polling and MQTT for commands.
@@ -89,7 +89,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-@Field String DRIVER_VERSION = "0.5.1-beta.1"
+@Field String DRIVER_VERSION = "0.5.1"
 @Field String LOG_TAG        = "EcoNet WH"
 @Field String UNIT_NOUN      = "water heater"
 @Field String UNIT_TITLE     = "Water heater"
@@ -1226,7 +1226,7 @@ int adoptSelection(List found) {
 // Commands go to the MQTT topic user/{accountId}/device/desired. Since 0.5.1 the
 // driver publishes there directly, as the Rheem app and pyeconet (Home Assistant)
 // do: TLS on port 1884, the session token as user name, the system key as
-// password. On 2026-11-30 Rheem started answering the REST bridge
+// password. By late November 2026 Rheem was answering the REST bridge
 // (POST /message/{systemKey}/publish), which earlier versions used, with
 // 403 Forbidden for every command, while MQTT kept working.
 //

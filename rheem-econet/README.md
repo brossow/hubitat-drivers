@@ -308,7 +308,7 @@ If you build one you like, share it in the [community thread](https://community.
 
 Post in the [community thread](https://community.hubitat.com/t/drivers-rheem-econet-thermostat-water-heater/163127). It helps to include:
 
-- the driver version — on the device page, under **Data**, as `driverVersion`
+- the driver version — on the device page, under **Data**, as `driverVersion` (after an update it changes at the next poll)
 - a few minutes of the device's log with **Enable debug logging** on
 
 Logs are safe to paste publicly: since 0.4.0 they show only the last four characters of serial numbers and account ids, and never your full email address. (Don't paste the **State Variables** or **Preferences** — those hold the full serial number, because that's where you copy it from.)

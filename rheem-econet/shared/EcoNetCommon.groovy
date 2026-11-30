@@ -223,6 +223,9 @@ Integer httpErrorStatus(Exception e) {
 // Fetch equipment  ——  POST /code/{systemKey}/getUserDataForApp
 // ---------------------------------------------------------------------------
 def fetchEquipment() {
+    // An update through HPM or Import replaces the code without running updated(), so
+    // the version under Data would otherwise stay at the old one until Save Preferences
+    if (device.getDataValue("driverVersion") != DRIVER_VERSION) device.updateDataValue("driverVersion", DRIVER_VERSION)
     if (!state.userToken) {
         // After a failed login a retry is already scheduled — don't add an attempt on every poll
         if (!loginBackoffActive()) login()

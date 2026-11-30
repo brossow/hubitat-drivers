@@ -24,6 +24,8 @@
 @Field Integer LOGIN_RETRY_MIN = 120    // seconds; doubles with each failed login…
 @Field Integer LOGIN_RETRY_MAX = 3600   // …up to this cap
 @Field Integer POLL_FAILURE_ERROR_AFTER = 1800   // seconds of failed polls before it's logged as an error
+@Field String  MQTT_BROKER       = "ssl://rheem.rheemconnect.com:1884"
+@Field Integer MQTT_IDLE_SECONDS = 60     // close the command connection after this long unused
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -40,6 +42,7 @@ def installed() {
 def updated() {
     logDebug "Driver updated — re-initializing"
     unschedule()
+    mqttIdleDisconnect()   // new credentials mean a new session token
     if (settings.logEnable) runIn(1800, "logsOff")
     initialize()
 }
@@ -496,14 +499,21 @@ int adoptSelection(List found) {
 }
 
 // ---------------------------------------------------------------------------
-// Publish command via ClearBlade REST HTTP→MQTT bridge
+// Publishing commands
 //
-// Endpoint (from ClearBlade Go-SDK source):
-//   POST /api/v/1/message/{systemKey}/publish
-// Body: { "topic": "...", "body": "<payload as JSON string>", "qos": 0 }
+// Commands go to the MQTT topic user/{accountId}/device/desired. Since 0.5.1 the
+// driver publishes there directly, as the Rheem app and pyeconet (Home Assistant)
+// do: TLS on port 1884, the session token as user name, the system key as
+// password. On 2026-11-30 Rheem started answering the REST bridge
+// (POST /message/{systemKey}/publish), which earlier versions used, with
+// 403 Forbidden for every command, while MQTT kept working.
 //
-// The "body" field must be the MQTT payload serialized to a string
-// (i.e. double-encoded JSON), matching what the mobile app sends via MQTT.
+// The REST bridge stays as the fallback when MQTT can't connect. It is also how
+// an expired session is noticed: it answers 401, the driver logs in again and
+// sends the command once more over MQTT with the new token.
+//
+// One connection per device, opened on the first command, reused for commands
+// close together, and closed after MQTT_IDLE_SECONDS. Nothing is subscribed.
 // ---------------------------------------------------------------------------
 // Returns true only when the command was accepted, so callers update attributes only
 // for commands that actually went out.
@@ -524,30 +534,35 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
         device_name   : state.deviceId,
         serial_number : state.serialNumber,
     ] + fields
+    String topic   = "user/${state.accountId}/device/desired"
+    String payload = JsonOutput.toJson(mqttPayload)
 
+    String mqttError = mqttPublish(topic, payload)
+    if (mqttError == null) return commandSent(fields)
+    logDebug "MQTT publish failed (${mqttError}) — trying the REST bridge"
+
+    // Fallback: the ClearBlade REST bridge. The "body" field is the MQTT payload
+    // serialized to a string (double-encoded JSON).
     def params = [
         uri        : "${REST_BASE}/message/${SYSTEM_KEY}/publish",
         headers    : authedHeaders(),
-        body       : JsonOutput.toJson([
-            topic : "user/${state.accountId}/device/desired",
-            body  : JsonOutput.toJson(mqttPayload),
-            qos   : 0,
-        ]),
+        body       : JsonOutput.toJson([topic: topic, body: payload, qos: 0]),
         textParser : true,   // accept any response body without JSON parsing
         timeout    : 15,
     ]
 
-    boolean ok      = false
-    boolean expired = false
+    boolean ok        = false
+    boolean expired   = false
+    String  restError = null
     try {
         httpPost(params) { resp ->
             if (resp.status == 200)      ok = true
             else if (resp.status == 401) expired = true
-            else log.error "${LOG_TAG} publishCommand HTTP ${resp.status} — body: ${resp.data}"
+            else restError = "HTTP ${resp.status}"
         }
     } catch (Exception e) {
         if (httpErrorStatus(e) == 401) expired = true
-        else log.error "${LOG_TAG} publishCommand exception: ${e.message}"
+        else restError = e.message
     }
 
     if (expired) {
@@ -557,12 +572,63 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
         log.error "${LOG_TAG}: command not sent: ${fields}"
         return false
     }
-    if (ok) {
-        logDebug "Command published OK: ${fields}"
-        // Re-poll after 5 s to confirm the device accepted the change
-        runIn(5, "fetchEquipment")
+    if (ok) return commandSent(fields)
+    log.error "${LOG_TAG}: command not sent: ${fields}. EcoNet's MQTT connection failed (${mqttError}), " +
+              "and the fallback was refused (${restError})."
+    return false
+}
+
+boolean commandSent(Map fields) {
+    logDebug "Command published OK: ${fields}"
+    // Re-poll after 5 s to confirm the device accepted the change
+    runIn(5, "fetchEquipment")
+    return true
+}
+
+/** Publish over MQTT, connecting first if needed. Returns null on success, else the reason. */
+String mqttPublish(String topic, String payload) {
+    String token = state.userToken as String
+    try {
+        // A new session token means a new connection: the old one logged in with the old token
+        if (!mqttIsConnected() || state.mqttTokenHash != token.hashCode()) {
+            if (mqttIsConnected()) interfaces.mqtt.disconnect()
+            interfaces.mqtt.connect(MQTT_BROKER, "hubitat_${device.id}_${now()}".toString(), token, SYSTEM_KEY)
+            state.mqttTokenHash = token.hashCode()
+        }
+        interfaces.mqtt.publish(topic, payload, 0, false)
+        runIn(MQTT_IDLE_SECONDS, "mqttIdleDisconnect")
+        return null
+    } catch (Exception e) {
+        mqttIdleDisconnect()
+        return e.message ?: e.class.simpleName
     }
-    return ok
+}
+
+boolean mqttIsConnected() {
+    try {
+        return interfaces.mqtt.isConnected()
+    } catch (Exception e) {
+        return false
+    }
+}
+
+void mqttIdleDisconnect() {
+    state.remove("mqttTokenHash")
+    try {
+        if (mqttIsConnected()) interfaces.mqtt.disconnect()
+    } catch (Exception e) {
+        logDebug "MQTT disconnect failed: ${e.message}"
+    }
+}
+
+/** Hubitat reports the MQTT connection's state changes here. The next command reconnects. */
+def mqttClientStatus(String status) {
+    logDebug "MQTT: ${status}"
+}
+
+/** Hubitat delivers MQTT messages here. Nothing is subscribed, so there is nothing to do. */
+def parse(String description) {
+    logDebug "MQTT message ignored"
 }
 
 // ---------------------------------------------------------------------------

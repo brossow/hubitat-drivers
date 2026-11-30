@@ -155,19 +155,21 @@ class LoginTests {
         }
     }
 
+    // An expired token is refused by MQTT; the REST fallback answers 401, which
+    // triggers a new login, and the command goes out over MQTT with the new token.
     void testExpiredSessionOnCommandRetriesOnce() {
         FILES.each { f ->
             def ctx = start(f)
             ctx.d.advance(3_600_000)
-            def calls = 0
-            def real = ctx.api.handler()
-            ctx.d.httpHandler = { Map p ->
-                if (p.uri.toString().contains("/publish") && calls++ == 0) throw new HttpResponseException(401)
-                real.call(p)
-            }
+            def mqtt = ctx.d.interfaces.mqtt
+            mqtt.rejectToken = "TOKEN-PLACEHOLDER"
+            ctx.api.token = "TOKEN-NEW"
+            ctx.api.publishStatus = 401
             ctx.d.exec("setAwayMode", "away")
             assert ctx.api.authCalls == 2
             assert ctx.api.published.size() == 1
+            assert ctx.api.published[0].via == "mqtt"
+            assert mqtt.connects*.username == ["TOKEN-NEW"]
             assert ctx.d.current("awayMode") == "away"
         }
     }
@@ -175,10 +177,13 @@ class LoginTests {
     void testFailedCommandDoesNotUpdateAttributes() {
         FILES.each { f ->
             def ctx = start(f)
-            ctx.api.publishStatus = 500
+            ctx.d.interfaces.mqtt.connectError = new Exception("Unable to connect to server (32103)")
+            ctx.api.publishStatus = 403
             ctx.d.exec("setAwayMode", "away")
             assert ctx.d.current("awayMode") == "home"
-            assert ctx.d.log.at("error").any { it.contains("publishCommand") }
+            assert ctx.d.log.at("error").any {
+                it.contains("command not sent") && it.contains("32103") && it.contains("403")
+            }
         }
     }
 

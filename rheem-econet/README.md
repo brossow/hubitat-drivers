@@ -1,6 +1,6 @@
 # Rheem EcoNet — Hubitat Drivers
 
-Hubitat Elevation drivers for Rheem EcoNet thermostats and water heaters, inspired by the [Home Assistant pyeconet integration](https://github.com/home-assistant/core/tree/dev/homeassistant/components/econet). Uses the ClearBlade cloud REST API for polling and MQTT command publishing.
+Hubitat Elevation drivers for Rheem EcoNet thermostats and water heaters, inspired by the [Home Assistant pyeconet integration](https://github.com/home-assistant/core/tree/dev/homeassistant/components/econet). Uses the ClearBlade cloud REST API for polling and MQTT for commands.
 
 ## Drivers
 
@@ -126,7 +126,7 @@ Earlier versions selected a unit with a **Thermostat index** preference. That se
 
 ### Features
 - Reads current temperature, heat/cool setpoints, HVAC mode, fan speed, and humidity
-- Sets mode, setpoints, and fan speed/mode via the ClearBlade HTTP→MQTT bridge
+- Sets mode, setpoints, and fan speed/mode over MQTT, as the Rheem app does
 - Enforces device deadband in auto mode (sends both setpoints in one command)
 - Reports operating state (`cooling` / `heating` / `fan only` / `idle`) from the unit's own running status, so it's correct in auto mode too
 - `fanOnly()` command, so dashboards and Rule Machine can reach fan-only mode (the standard `Thermostat` mode list has no entry for it)
@@ -245,7 +245,7 @@ The Product Health and usage attributes only appear if your heater reports them.
 ## Notes
 
 - **Cloud-dependent**: All communication goes through Rheem's ClearBlade cloud API. Local control is not possible.
-- **Commands**: Sent via the ClearBlade REST messaging endpoint (`POST /api/v/1/message/{systemKey}/publish`), which proxies to the underlying MQTT broker — the same mechanism used by the Rheem mobile app.
+- **Commands**: Sent over MQTT (TLS, port 1884 on `rheem.rheemconnect.com`), the way the Rheem mobile app and Home Assistant send them. The driver opens the connection on the first command and closes it after a minute without one. Versions before 0.5.1 sent commands through ClearBlade's REST messaging endpoint instead; since 30 November 2026 Rheem refuses that with **403 Forbidden**, so if commands fail with that error, update to 0.5.1 or later. The REST endpoint is still tried if the MQTT connection can't be made.
 - **Brief outages are normal**: EcoNet occasionally times out, and a hub's DNS can blip. The driver keeps the last readings and tries again at the next poll. A run of failed polls logs one warning when it starts and one line when it's reaching EcoNet again; it's logged as an error only if it lasts half an hour.
 - **Multiple devices**: One Hubitat device controls one physical unit — see [If you have more than one thermostat or water heater](#if-you-have-more-than-one-thermostat-or-water-heater) above.
 

@@ -29,6 +29,7 @@ class Fixtures {
         def api = new FakeEcoNet(locations: locations)
         def d = load(fileName)
         d.httpHandler = api.handler()
+        api.attach(d.interfaces.mqtt as FakeMqtt)
         d.settings.putAll([email: "user@example.com", password: "placeholder-password",
                            pollInterval: "5 minutes", tempUnit: "F", logEnable: true] + extraSettings)
         return [d: d, api: api]

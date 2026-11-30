@@ -66,7 +66,7 @@ metadata {
         command "setWaterHeaterMode", [[
             name: "Mode", type: "ENUM",
             constraints: ["off", "electric", "energy saving", "heat pump",
-                          "high demand", "gas", "performance"]
+                          "high demand", "gas", "performance", "vacation"]
         ]]
         command "resumeSchedule"   // the app's Resume button: end an override and follow the schedule
         command "setAwayMode", [[
@@ -253,6 +253,8 @@ void updateAttributes(Map equip) {
     // Away mode
     def away = equip["@AWAY"]
     if (away != null) sendEvent(name: "awayMode", value: away ? "away" : "home")
+    // A vacation shows up as away, so the heater being home again means it has ended
+    if (away != null && !away) state.remove("vacationSent")
 
     updateProductHealth(equip)
 
@@ -579,6 +581,7 @@ def on() {
     if (!mode && (state.supportsOnOff as Boolean)) {
         // Nothing remembered: power on in whatever mode the unit is already set to,
         // rather than guessing a mode it might not offer
+        warnIfOnVacation("on/off")
         if (publishCommand(["@ENABLED": 1])) sendEvent(name: "switch", value: "on")
         return
     }
@@ -613,14 +616,7 @@ def setHeatingSetpoint(temp) {
 
 def setWaterHeaterMode(String mode) {
     logDebug "setWaterHeaterMode(${mode})"
-    // Units list Vacation among their modes, but Rheem refuses it as a command (HTTP 403):
-    // in the app a vacation is an event you schedule, not a mode you pick. Home Assistant
-    // doesn't offer it either. It is still reported when the heater is in it.
-    if (mode == "vacation") {
-        log.warn "${LOG_TAG}: vacation can't be set through EcoNet — schedule it in the Rheem app. " +
-                 "From Hubitat, use off or energy saving instead."
-        return
-    }
+    if (mode != "vacation") warnIfOnVacation("mode")
     def payload = buildModePayload(mode)
     if (payload == null) return   // error already logged in buildModePayload
     if (!publishCommand(payload)) return
@@ -629,11 +625,25 @@ def setWaterHeaterMode(String mode) {
     def tMode = WH_MODE_TO_THERMOSTAT[mode]
     if (tMode) sendEvent(name: "thermostatMode", value: tMode)
     if (!(mode in INACTIVE_MODES)) state.lastActiveMode = mode
+    if (mode == "vacation") state.vacationSent = true
 }
 
 def setAwayMode(String mode) {
     logDebug "setAwayMode(${mode})"
+    warnIfOnVacation("away mode")
     if (publishCommand(["@AWAY": (mode == "away")])) sendEvent(name: "awayMode", value: mode)
+}
+
+// Vacation starts an Away event, and while it runs the heater ignores mode, on/off and
+// away changes: a Gen 5 heat pump heater took vacation and a new setpoint from Hubitat,
+// then ignored energy saving and home until the Rheem app ended it (2026-11-30).
+// That heater reported the vacation as away with its mode unchanged, so the driver also
+// remembers sending one until a poll shows the heater home again.
+// The command is still sent, since other units may differ; this says why it won't stick.
+private void warnIfOnVacation(String what) {
+    if (device.currentValue("waterHeaterMode") != "vacation" && !state.vacationSent) return
+    log.warn "${LOG_TAG}: the heater is on vacation, and it usually ignores ${what} changes until the vacation ends. " +
+             "End it with Resume Schedule (needs live updates on) or in the Rheem app."
 }
 
 // ThermostatMode capability — maps RM thermostat modes to water heater modes.

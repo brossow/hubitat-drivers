@@ -29,7 +29,7 @@ attribute energyToday number
 attribute energyLast24Hours number
 attribute waterUsageToday number
 attribute waterUsageLast24Hours number
-command setWaterHeaterMode [Mode:ENUM[off, electric, energy saving, heat pump, high demand, gas, performance]]
+command setWaterHeaterMode [Mode:ENUM[off, electric, energy saving, heat pump, high demand, gas, performance, vacation]]
 command resumeSchedule
 command setAwayMode [Away Mode:ENUM[away, home]]
 input email text required

@@ -124,15 +124,54 @@ class WaterHeaterTests {
         assert ctx.d.log.at("error").any { it.contains("not found in device modes") }
     }
 
-    // Rheem answers a vacation @MODE with 403 (a hybrid heater owner, 2026-11-26):
-    // vacation is scheduled in the app, so the driver refuses it rather than send it.
-    void testVacationIsRefusedNotSent() {
+    void testVacationTurnsTheSwitchOff() {
+        def ctx = start()
+        ctx.d.exec("setWaterHeaterMode", "vacation")
+        assert ctx.api.lastCommand() == ["@MODE": 5]
+        assert ctx.d.current("switch") == "off"
+        assert ctx.d.current("thermostatMode") == "off"
+    }
+
+    // A Gen 5 heat pump heater ignored mode and away changes while on vacation and only
+    // the Rheem app ended it (2026-11-30). The command still goes out; the log says why.
+    void testCommandsOnVacationWarnThatTheyMayNotStick() {
+        def ctx = start()
+        ctx.d.exec("setWaterHeaterMode", "vacation")
+        assert !ctx.d.log.at("warn").any { it.contains("on vacation") }, "setting vacation itself doesn't warn"
+        ctx.d.exec("setWaterHeaterMode", "energy saving")
+        assert ctx.api.lastCommand()["@MODE"] != 5, "the mode change is still sent"
+        ctx.d.exec("setAwayMode", "home")
+        assert ctx.api.lastCommand() == ["@AWAY": false]
+        def warns = ctx.d.log.at("warn").findAll { it.contains("on vacation") }
+        assert warns.size() == 2
+        assert warns.every { it.contains("Resume Schedule") && it.contains("Rheem app") }
+    }
+
+    // How that heater reported it: away, with the mode it had before. The driver keeps
+    // warning until a poll shows the heater home again.
+    void testVacationReportedAsAwayKeepsWarningUntilHome() {
         def ctx = start([enabled: 1, mode: "Energy Saving"])
         ctx.d.exec("setWaterHeaterMode", "vacation")
-        assert ctx.api.published.isEmpty()
-        assert ctx.d.log.at("warn").any { it.contains("vacation can't be set") }
+        def onVacation = Fixtures.waterHeater([enabled: 1, mode: "Energy Saving"])
+        onVacation["@AWAY"] = true
+        ctx.api.locations = Fixtures.account([onVacation])
+        ctx.d.exec("fetchEquipment")
         assert ctx.d.current("waterHeaterMode") == "energy saving"
-        assert ctx.d.current("switch") == "on"
+        assert ctx.d.current("awayMode") == "away"
+        ctx.d.exec("setAwayMode", "home")
+        assert ctx.d.log.at("warn").count { it.contains("on vacation") } == 1
+
+        ctx.api.locations = Fixtures.account([Fixtures.waterHeater([enabled: 1, mode: "Energy Saving"])])
+        ctx.d.exec("fetchEquipment")
+        ctx.d.exec("setWaterHeaterMode", "heat pump")
+        assert ctx.d.log.at("warn").count { it.contains("on vacation") } == 1, "home again: no more warnings"
+    }
+
+    void testCommandsOffVacationDontWarn() {
+        def ctx = start([enabled: 1, mode: "Energy Saving"])
+        ctx.d.exec("setWaterHeaterMode", "heat pump")
+        ctx.d.exec("setAwayMode", "away")
+        assert !ctx.d.log.at("warn").any { it.contains("on vacation") }
     }
 
     void testOnRestoresTheLastActiveMode() {
@@ -233,6 +272,8 @@ class WaterHeaterTests {
         assert json(d.current("supportedWaterHeaterModes")) ==
                ["off", "energy saving", "heat pump", "high demand", "electric", "vacation"]
         assert json(d.current("supportedThermostatModes")) == ["heat", "auto", "emergency heat", "off"]
+        d.exec("setWaterHeaterMode", "vacation")
+        assert ctx.api.lastCommand() == ["@ENABLED": 1, "@MODE": 5]
         d.exec("setWaterHeaterMode", "electric")
         assert ctx.api.lastCommand() == ["@ENABLED": 1, "@MODE": 4], "Electric/Gas is electric on a heat pump"
         d.exec("heat")

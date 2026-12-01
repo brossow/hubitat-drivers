@@ -184,6 +184,27 @@ class ThermostatTests {
         assert ctx.d.current("heatingSetpoint") == 21.7, "reports the whole °F actually sent"
     }
 
+    // A dashboard tile steps by 0.5°: one press of minus asks for half a degree below.
+    // Plain rounding put 74.5 back at 75, so the press did nothing.
+    void testHalfDegreeTileStepsMoveAWholeDegreeEachWay() {
+        def ctx = start([mode: "Cooling", cool: 75, heat: 68])
+        ctx.d.exec("setCoolingSetpoint", 74.5d)
+        assert ctx.api.lastCommand() == ["@COOLSETPOINT": 74]
+        ctx.d.exec("setCoolingSetpoint", 74.5d)
+        assert ctx.api.lastCommand() == ["@COOLSETPOINT": 75]
+        ctx.d.exec("setHeatingSetpoint", 67.5d)
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 67]
+    }
+
+    // 70 °F shows as 21.1 °C; sending that back must not move the setpoint.
+    void testCelsiusValueOfTheCurrentSetpointDoesNotMoveIt() {
+        def ctx = start([mode: "Heating", heat: 70], [tempUnit: "C"])
+        ctx.d.exec("setHeatingSetpoint", 21.1d)
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 70]
+        ctx.d.exec("setHeatingSetpoint", 20.6d)   // a 0.5 °C step down
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 69]
+    }
+
     void testSetpointsRoundToWholeFahrenheit() {
         def ctx = start([mode: "Heating", heat: 68])
         ctx.d.exec("setHeatingSetpoint", 70.5d)

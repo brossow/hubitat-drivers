@@ -1023,6 +1023,24 @@ def toDisplayTemp(Number fahrenheit) {
     return fahrenheit as BigDecimal
 }
 
+/**
+ * A requested setpoint to whole °F, rounded toward the change it asks for. A dashboard
+ * thermostat tile steps by 0.5° unless its increment is changed, so one press of minus
+ * from 121 asks for 120.5, which plain rounding would put straight back at 121 (a heat
+ * pump water heater owner, 2026-11-30). Within half a degree of the current setpoint
+ * plain rounding stays, so a °C value that only shows the setpoint rounded (21.1 for
+ * 70 °F) doesn't move it.
+ */
+def setpointToFahrenheit(Number temp, def current) {
+    BigDecimal f = ((settings.tempUnit == "C") ? ((temp * 9 / 5) + 32) : temp) as BigDecimal
+    if (current != null) {
+        BigDecimal change = f - toFahrenheit(current as BigDecimal)
+        if (change >= 0.5) return f.setScale(0, BigDecimal.ROUND_CEILING)
+        if (change <= -0.5) return f.setScale(0, BigDecimal.ROUND_FLOOR)
+    }
+    return f.setScale(0, BigDecimal.ROUND_HALF_UP)
+}
+
 /** To whole °F, as the API takes it. Rounded, not truncated: 70.5 is 71, not 70. */
 def toFahrenheit(Number temp) {
     def f = (settings.tempUnit == "C") ? ((temp * 9 / 5) + 32) : temp

@@ -607,7 +607,7 @@ def setHeatingSetpoint(temp) {
         log.error "EcoNet WH: setpoint ${t}${unit} out of range [${lo}–${hi}]"
         return
     }
-    int tempF = toFahrenheit(t).intValue()
+    int tempF = setpointToFahrenheit(t, device.currentValue("heatingSetpoint")).intValue()
     if (!publishCommand(["@SETPOINT": tempF])) return
     // Report what was actually sent (whole °F), so the tile doesn't change again on the next poll
     sendEvent(name: "heatingSetpoint",    value: toDisplayTemp(tempF), unit: unit)
@@ -1756,6 +1756,24 @@ def toDisplayTemp(Number fahrenheit) {
         return (((fahrenheit - 32) * 5 / 9) as BigDecimal).setScale(1, BigDecimal.ROUND_HALF_UP)
     }
     return fahrenheit as BigDecimal
+}
+
+/**
+ * A requested setpoint to whole °F, rounded toward the change it asks for. A dashboard
+ * thermostat tile steps by 0.5° unless its increment is changed, so one press of minus
+ * from 121 asks for 120.5, which plain rounding would put straight back at 121 (a heat
+ * pump water heater owner, 2026-11-30). Within half a degree of the current setpoint
+ * plain rounding stays, so a °C value that only shows the setpoint rounded (21.1 for
+ * 70 °F) doesn't move it.
+ */
+def setpointToFahrenheit(Number temp, def current) {
+    BigDecimal f = ((settings.tempUnit == "C") ? ((temp * 9 / 5) + 32) : temp) as BigDecimal
+    if (current != null) {
+        BigDecimal change = f - toFahrenheit(current as BigDecimal)
+        if (change >= 0.5) return f.setScale(0, BigDecimal.ROUND_CEILING)
+        if (change <= -0.5) return f.setScale(0, BigDecimal.ROUND_FLOOR)
+    }
+    return f.setScale(0, BigDecimal.ROUND_HALF_UP)
 }
 
 /** To whole °F, as the API takes it. Rounded, not truncated: 70.5 is 71, not 70. */

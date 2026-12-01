@@ -174,6 +174,17 @@ class WaterHeaterTests {
         assert !ctx.d.log.at("warn").any { it.contains("on vacation") }
     }
 
+    // Reported on a Gen 5 heat pump heater (2026-11-30): the dashboard tile steps by 0.5,
+    // and one press of minus from 121 (120.5) used to round straight back to 121.
+    void testHalfDegreeTileStepsMoveAWholeDegreeEachWay() {
+        def ctx = start([setpoint: 121])
+        ctx.d.exec("setHeatingSetpoint", 120.5d)
+        assert ctx.api.lastCommand() == ["@SETPOINT": 120]
+        assert ctx.d.current("heatingSetpoint") == 120
+        ctx.d.exec("setHeatingSetpoint", 120.5d)
+        assert ctx.api.lastCommand() == ["@SETPOINT": 121]
+    }
+
     void testOnRestoresTheLastActiveMode() {
         def ctx = start([mode: "High Demand"])
         ctx.d.exec("off")

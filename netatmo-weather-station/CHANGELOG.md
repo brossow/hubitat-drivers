@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.3] - 2026-12-01
+
+Netatmo has published its new limit: from 1 March 2027, **100 API calls per user per hour**, down from 500, across all endpoints.
+
+Changed:
+
+- **The 1-minute poll interval has been removed.** It used about 60 calls an hour, and Netatmo only updates this data about every 10 minutes, so it got no newer readings. If yours was set to 1 minute, it moves to 5 minutes by itself, on the next poll or when you click **Done**, and a line in the hub's logs says so. The default stays at 5 minutes, about 12 calls an hour.
+- The README has a new **Netatmo API limits** section showing how many calls each setting makes.
+
 ## [0.6.2] - 2026-11-28
 
 Added:

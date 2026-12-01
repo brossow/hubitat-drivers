@@ -133,7 +133,7 @@ If it says *"Hubitat app OAuth is not enabled yet,"* you skipped step 5 of [Inst
 
    **This step is required and easy to skip.** Until you select at least one device, a highlighted note tells you nothing will be created, and the **Child Devices** section is not shown at all. It appears as soon as you make a selection, and a green summary confirms what you picked.
 5. In **Child Devices**, click **Create/update selected supported devices**. The section tells you how many of your selected devices still need creating, and turns green once they all exist in Hubitat.
-6. Choose your **Poll Interval**.
+6. Choose your **Poll Interval**: 5, 10, 15 or 30 minutes, or Disabled. The default is 5 minutes.
 7. Choose your unit preferences under **Units**.
 8. **Scroll to the bottom of the page and click Done.** This is the step people miss. Hubitat puts **Done** in the lower right, past Units, Polling, and Logging, and until you click it the integration is not actually added to your hub — nothing is saved and polling never starts, even if child devices were already created. The page warns you about this until the first time you click it.
 
@@ -149,11 +149,27 @@ Installing the package does not create devices by itself. Child devices are crea
 
 Use **Run poll now** to verify the data path immediately after changing the poll interval or saving the app. Use **Reschedule polling** if the app reports that scheduled polling appears stale.
 
+## Netatmo API limits
+
+From 1 March 2027, Netatmo allows **100 API calls per user per hour**, down from 500, across all of its API endpoints. Every setting this integration offers stays under that, even with rules refreshing devices every minute:
+
+| Setting | Netatmo calls per hour, about |
+|---|---|
+| Polling every 5 minutes (the default) | 12 |
+| Polling every 10 minutes | 6 |
+| Polling every 30 minutes | 2 |
+| Refreshing devices from rules | None unless rules refresh them often, and never more than 1 a minute: a refresh within 60 seconds of the last read reuses it |
+| Renewing the access token | Less than 1 |
+
+One poll reads the whole station, however many modules it has. Netatmo updates this data about every 10 minutes, so 10-minute polling loses very little. The 1-minute option was removed in 0.6.3, because it used about 60 calls an hour for no newer data. If yours was set to 1 minute, it moves to 5 minutes by itself, and a line in the hub's logs says so.
+
+Netatmo counts calls per user, and its announcement doesn't say whether other software connected to the same Netatmo account shares that allowance. If the limit is reached, the integration waits and carries on by itself (see [Troubleshooting](#poll-status-says-netatmos-api-limit-was-reached)).
+
 ## Webhooks (beta)
 
-Netatmo announced on 4 November 2026 that it plans to reduce API rate limits for polling-based integrations from 1 March 2027, and it encourages moving to webhooks. It hasn't published the new numbers yet. Weather stations are supported.
+Netatmo encourages moving to webhooks ahead of its lower limit, and weather stations are on its supported list.
 
-Treat this as a trial. On a real hub, registering, signature checks and removal all work, and Netatmo's activation event arrives. Device events are the ones that would replace polling, and none had arrived in the first test even though the station was reporting, so for now polling may still be doing the work. If that's what you see too, nothing is wrong, and reports in the community thread are welcome.
+Treat this as a trial. On a real hub, registering, signature checks and removal all work, and Netatmo's activation event arrives. Device events are the ones that would replace polling, and none have arrived in testing so far, even though the station was reporting, so polling may still be doing the work. If that's what you see too, nothing is wrong, and reports in the community thread are welcome.
 
 Webhooks are off unless you turn them on. To try them, turn on **Receive webhooks from Netatmo** in the **Webhooks (beta)** section and click **Done**. The integration registers the hub's cloud address with Netatmo, and the section shows whether that worked and when the latest webhook arrived. Turning the option off and clicking **Done**, or removing the integration, removes the registration.
 
@@ -311,7 +327,7 @@ Check that you clicked **Done** at the bottom right of the settings page. Until 
 
 ### Poll Status Says Netatmo's API Limit Was Reached
 
-Netatmo limits how many requests each account can make. When it says the limit has been reached, the integration stops calling it for the time Netatmo asks for, or 15 minutes if it doesn't say, and then carries on by itself. You stay authorized.
+Netatmo limits how many requests each user can make: 100 an hour from 1 March 2027 (see [Netatmo API limits](#netatmo-api-limits)). When it says the limit has been reached, the integration stops calling it for the time Netatmo asks for, or 15 minutes if it doesn't say, and then carries on by itself. You stay authorized.
 
 If you see this often, choose a longer **Poll Interval**, and check for rules that refresh these devices frequently. Other software using the same Netatmo account can also count toward the limit.
 

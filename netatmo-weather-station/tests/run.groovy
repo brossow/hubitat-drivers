@@ -24,7 +24,10 @@ abstract class HubStub extends Script {
   Map settingsMap = [:]
   Map state = [:]
   Map atomicState = [:]
-  def app = [id: 1L]
+  def app = [id: 1L, updateSetting: { String n, Map v -> settingsMap[n] = v.value; settingChanges << [(n): v.value] }]
+  List settingChanges = []
+  List every = []
+  List unscheduled = []
   Map attrs = [:]
   List events = []
   List logs = []
@@ -63,8 +66,11 @@ abstract class HubStub extends Script {
   }
   void sendEvent(Map m) { events << m; attrs[m.name] = m.value }
   void runIn(def s, String h) { scheduled << [seconds: s, handler: h] }
-  void runEvery5Minutes(String h) {}
-  void unschedule(String h = null) {}
+  void runEvery5Minutes(String h) { every << [minutes: 5, handler: h] }
+  void runEvery10Minutes(String h) { every << [minutes: 10, handler: h] }
+  void runEvery15Minutes(String h) { every << [minutes: 15, handler: h] }
+  void runEvery30Minutes(String h) { every << [minutes: 30, handler: h] }
+  void unschedule(String h = null) { unscheduled << (h ?: "all") }
   def getChildDevice(String dni) { null }
   def getChildDevices() { [] }
   private Object next(List answers) {
@@ -704,6 +710,44 @@ test("save: Done schedules the registration; left off, it never touches webhooks
   def off = validApp()
   off.initialize()
   [on.scheduled.any { it.handler == "syncWebhookRegistration" } && !off.scheduled.any { it.handler == "syncWebhookRegistration" }, [on.scheduled, off.scheduled]]
+}
+
+// ── Poll interval: 1 minute was removed in 0.6.3 ─────────────────────────
+
+test("interval: 1 minute is no longer offered") {
+  def a = app()
+  [!a.pollIntervalOptions().containsKey("1") && a.pollIntervalOptions().keySet() as List == ["Disabled", "5", "10", "15", "30"], a.pollIntervalOptions()]
+}
+
+test("interval: Done moves a 1-minute setting to 5 minutes and says so") {
+  def a = validApp(pollIntervalMinutes: "1")
+  a.initialize()
+  [a.settingsMap.pollIntervalMinutes == "5" && a.every == [[minutes: 5, handler: "poll"]] && a.logs.any { it.startsWith("info: Netatmo poll interval changed from 1 minute to 5 minutes") },
+   [a.settingsMap.pollIntervalMinutes, a.every, a.logs]]
+}
+
+test("interval: updated without Done, the next poll moves to 5 minutes and still reads") {
+  def a = validApp(pollIntervalMinutes: "1", selectedDeviceDnis: ["netatmo:STATION:STATION"])
+  a.apiAnswers << stations
+  a.poll()
+  [a.settingsMap.pollIntervalMinutes == "5" && a.unscheduled == ["poll"] && a.every == [[minutes: 5, handler: "poll"]] && a.apiCalls == 1,
+   [a.settingsMap.pollIntervalMinutes, a.unscheduled, a.every, a.apiCalls]]
+}
+
+test("interval: other settings are left alone") {
+  def results = ["Disabled", "5", "10", "15", "30"].collect { String v ->
+    def a = validApp(pollIntervalMinutes: v, selectedDeviceDnis: ["netatmo:STATION:STATION"])
+    a.apiAnswers << stations
+    a.initialize()
+    a.poll()
+    [v, a.settingsMap.pollIntervalMinutes, a.settingChanges, a.every*.minutes]
+  }
+  [results.every { it[1] == it[0] && !it[2] && it[3] == (it[0] == "Disabled" ? [] : [it[0] as Integer]) }, results]
+}
+
+test("interval: a stored 1-minute setting is read as 5 minutes before it's moved") {
+  def a = validApp(pollIntervalMinutes: "1")
+  [a.pollStatusText().contains("Polling every 5 minute(s).") && a.settingsMap.pollIntervalMinutes == "1", a.pollStatusText()]
 }
 
 println(ran == 0 ? "no tests match '$filter'" : failures ? "$failures of $ran FAILED" : "all $ran passed")

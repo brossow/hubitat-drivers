@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Station - Hubitat App
- * Version: 0.6.2
+ * Version: 0.6.3
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -51,7 +51,7 @@ mappings {
     path("/webhook") { action: [POST: "webhookEvent"] }
 }
 
-private String appVersion() { return "0.6.2" }
+private String appVersion() { return "0.6.3" }
 private String netatmoApiBaseUrl() { return "https://api.netatmo.com" }
 private String netatmoAuthorizePath() { return "/oauth2/authorize" }
 private String netatmoTokenPath() { return "/oauth2/token" }
@@ -96,6 +96,7 @@ def initialize() {
     migrateNetatmoTokenState()
     ensureEndpointAccessToken()
     stationCache.remove(app.id)   // unit preferences may have changed
+    migrateRemovedPollInterval()
     schedulePolling()
     if (settings.useWebhooks == true || atomicState.webhookRegistered == true) {
         runIn(3, "syncWebhookRegistration")
@@ -106,6 +107,7 @@ def mainPage() {
     migrateNetatmoTokenState()
     Boolean endpointOauthReady = ensureEndpointAccessToken()
     String authorizationUrl = endpointOauthReady && credentialsConfigured() ? buildAuthorizeUrl() : ""
+    migrateRemovedPollInterval()
     repairStalePollingIfNeeded()
 
     return dynamicPage(name: "mainPage", title: "Netatmo Weather Station", install: true, uninstall: true) {
@@ -464,7 +466,7 @@ String supportedDeviceSyncStatusText() {
 }
 
 String pollStatusText() {
-    String interval = settings.pollIntervalMinutes ?: "5"
+    String interval = pollIntervalSetting()
     String configured = interval == "Disabled" ? "Polling is disabled." : "Polling every ${interval} minute(s)."
     if (state.lastPollStatus) {
         String timestamp = state.lastPollAt ? " Last poll ${formatTimestamp(state.lastPollAt)}." : ""
@@ -490,10 +492,25 @@ String pollHealthWarningText() {
     return "Warning: scheduled polling appears stale. Last expected activity was ${formatTimestamp(staleSince)}. Click Run poll now to test the data path, or Reschedule polling to refresh the Hubitat schedule."
 }
 
+// 1-minute polling was removed in 0.6.3. Netatmo only updates readings about every 10
+// minutes, and from 1 March 2027 it allows 100 API calls per user per hour.
+private String pollIntervalSetting() {
+    String interval = settings.pollIntervalMinutes ?: "5"
+    return interval == "1" ? "5" : interval
+}
+
+private Boolean migrateRemovedPollInterval() {
+    if ((settings.pollIntervalMinutes as String) != "1") {
+        return false
+    }
+    app.updateSetting("pollIntervalMinutes", [type: "enum", value: "5"])
+    log.info "Netatmo poll interval changed from 1 minute to 5 minutes: the 1-minute option has been removed, because Netatmo only updates readings about every 10 minutes"
+    return true
+}
+
 Map pollIntervalOptions() {
     return [
         "Disabled": "Disabled",
-        "1": "1 minute",
         "5": "5 minutes",
         "10": "10 minutes",
         "15": "15 minutes",
@@ -961,6 +978,11 @@ void syncSelectedSupportedDevices() {
 
 // The scheduled handler. Stands down while webhooks are keeping the devices current.
 void poll() {
+    // An install updated without clicking Done still runs the old 1-minute schedule
+    if (migrateRemovedPollInterval()) {
+        unschedule("poll")
+        schedulePolling()
+    }
     if (webhooksCoverPolling()) {
         state.lastPollAt = now()
         state.lastPollStatus = "Webhooks active"
@@ -2214,7 +2236,7 @@ private Object hideWebhookIdentifiers(Object value, String key = null) {
 }
 
 private void schedulePolling() {
-    String interval = settings.pollIntervalMinutes ?: "5"
+    String interval = pollIntervalSetting()
     if (interval == "Disabled") {
         state.remove("pollScheduledAt")
         state.remove("pollRescheduledAt")
@@ -2226,9 +2248,6 @@ private void schedulePolling() {
 
     try {
         switch (interval) {
-            case "1":
-                runEvery1Minute("poll")
-                break
             case "5":
                 runEvery5Minutes("poll")
                 break
@@ -2303,7 +2322,7 @@ private void repairStalePollingIfNeeded() {
 }
 
 private Boolean pollingDisabled() {
-    return (settings.pollIntervalMinutes ?: "5") == "Disabled"
+    return pollIntervalSetting() == "Disabled"
 }
 
 private Long pollingStaleSince() {
@@ -2334,7 +2353,7 @@ private Long pollStaleThresholdMs() {
 }
 
 private Integer pollIntervalMinutesAsInteger() {
-    String interval = settings.pollIntervalMinutes ?: "5"
+    String interval = pollIntervalSetting()
     if (interval == "Disabled") {
         return null
     }

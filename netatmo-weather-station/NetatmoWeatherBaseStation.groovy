@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Base Station - Hubitat Driver
- * Version: 0.6.2
+ * Version: 0.6.3
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0

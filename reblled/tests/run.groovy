@@ -436,6 +436,28 @@ test("logs: debug logging switches itself off after 30 minutes") {
   [d.settingsMap.logEnable == "false" && d.scheduled.isEmpty() == false, d.settingsMap.logEnable]
 }
 
+// ── Version ───────────────────────────────────────────────────────────────
+
+def driverVersion = { (driverFile.text =~ /VERSION = "([^"]+)"/)[0][1] }
+
+test("version: installing shows the driver version") {
+  def d = fresh(); d.installed()
+  [d.attrs.driverVersion == driverVersion(), d.attrs.driverVersion]
+}
+
+test("version: saving preferences and refresh show it too, even with no address") {
+  def d = fresh(address: ""); d.updated()
+  def d2 = fresh(); d2.refresh()
+  [d.attrs.driverVersion == driverVersion() && d2.attrs.driverVersion == driverVersion(), [d.attrs.driverVersion, d2.attrs.driverVersion]]
+}
+
+test("version: an unchanged version sends no event, a new one does") {
+  def d = fresh(); d.initialize(); d.initialize(); d.refresh()
+  int sent = named(d, "driverVersion").size()
+  def d2 = fresh(); d2.attrs.driverVersion = "0.9.0"; d2.initialize()
+  [sent == 1 && named(d2, "driverVersion") == [driverVersion()], [sent, named(d2, "driverVersion")]]
+}
+
 // ── Packaging ─────────────────────────────────────────────────────────────
 
 test("version: driver and manifest agree") {

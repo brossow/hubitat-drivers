@@ -31,6 +31,13 @@ abstract class AppStub extends Script {
   void schedule(String cron, String handler) { schedules << [cron: cron, handler: handler] }
   void runIn(def s, String handler) { runIns << [seconds: s, handler: handler] }
   void unschedule(String h = null) { schedules.clear(); runIns.clear() }
+  // Page builders: record what the page shows
+  List shown = []
+  def dynamicPage(Map m, Closure c) { c.call(); shown }
+  def section(String t = "", Closure c) { c.call() }
+  def paragraph(String t) { shown << t }
+  def input(Map m) { }
+  def href(Map m, String page) { }
 }''')
 // A printer device that records what it's sent and keeps its attributes the way the
 // hub does: an event carrying the value already there changes nothing
@@ -161,6 +168,15 @@ test("stubs: no printer selected doesn't fail") {
   a.installed()
   a.schedules.each { a."${it.handler}"() }
   [true, ""]
+}
+
+// ── Version on the main page ──────────────────────────────────────────────
+
+test("version: the main page shows the app version") {
+  def a = fresh()
+  String v = (appFile.text =~ /VERSION = "([^"]+)"/)[0][1]
+  def shown = a.mainPage()
+  [shown.any { it.contains("Bambu Lab Printer v${v}") }, shown]
 }
 
 println(ran == 0 ? "no app tests match '$filter'" : failures ? "$failures of $ran app tests FAILED" : "all $ran app tests passed")

@@ -28,6 +28,7 @@ Initial release.
 - No attribute is ever set to an empty string, which the hub drops, leaving the old value in place: `amsSummary` reads `none` when no AMS is connected, so removing an AMS clears it from the device and tiles, and `printFile`, `wifiSignal`, `cameraUrl` and `lastUpdate` read `—` when there's nothing to show
 - A message with an empty file name no longer stops the rest of that message being processed
 - Optional MQTT relay support for hubs where the direct TLS connection does not work
+- The app shows its version at the bottom of its main page, read from the code so it's right straight after a code update
 - Dark and light tile themes; AMS column layout control
 - `refresh()` / `connect()` / `disconnect()` commands
 - Dashboard tile timestamps display in the viewer's local timezone

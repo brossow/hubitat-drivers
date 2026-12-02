@@ -86,6 +86,8 @@ Optionally, add a second **Attribute** tile using attribute **`htmlAms`** for a 
 
 ## App settings
 
+The app's version shows in small text at the bottom of its main page (**Apps → Bambu Lab Printer**), e.g. *Bambu Lab Printer v1.0.0*. It's read from the code, so it's right as soon as you save new app code, without clicking **Done**. The driver's version is the device's `driverVersion` attribute.
+
 ### Tile Appearance
 
 **Color theme:**
@@ -182,7 +184,7 @@ All attributes are exposed as standard Hubitat device state and available in Rul
 | `lastUpdate` | string | ISO-8601 UTC timestamp of last MQTT data; updated once a minute and on state changes (`—` until the first message) |
 | `html` | string | iframe stub for the combined dashboard tile |
 | `htmlAms` | string | iframe stub for the standalone AMS tile |
-| `driverVersion` | string | Installed driver version |
+| `driverVersion` | string | Installed driver version, under **Current States** on the device page |
 
 ---
 

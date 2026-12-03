@@ -15,7 +15,11 @@ install a Hubitat library alongside the drivers.
     drivers carry the same version;
   - packageManifest.json releaseNotes contain no double quote, backtick or dollar
     sign (the release workflow passes them through a double-quoted shell echo);
-  - for a final version (no "-beta" style suffix), packageManifest.json matches it.
+  - for a final version (no "-beta" style suffix), packageManifest.json matches it:
+    its "version", or its "betaVersion" while an HPM beta is out. Betas are numbered
+    0.9.1, 0.9.2 ... because HPM drops everything but digits and dots before
+    comparing, so "1.0.0-beta.2" would rank above 1.0.0 and testers would never
+    be offered the release.
 """
 import json
 import re
@@ -73,13 +77,14 @@ def main(argv):
         problems.append(f"drivers disagree on version: {sorted(found_versions)}")
 
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    notes = manifest.get("releaseNotes", "")
-    bad = sorted({c for c in notes if c in '"`$'})
-    if bad:
-        problems.append(f"packageManifest.json releaseNotes contain {' '.join(bad)} — the release workflow's echo breaks on these")
+    for key in ("releaseNotes", "betaReleaseNotes"):
+        bad = sorted({c for c in manifest.get(key, "") if c in '"`$'})
+        if bad:
+            problems.append(f"packageManifest.json {key} contain {' '.join(bad)} — the release workflow's echo breaks on these")
     version = next(iter(found_versions)) if len(found_versions) == 1 else None
-    if version and "-" not in version and manifest.get("version") != version:
-        problems.append(f"drivers are {version} but packageManifest.json says {manifest.get('version')}")
+    published = {manifest.get("version"), manifest.get("betaVersion")} - {None}
+    if version and "-" not in version and version not in published:
+        problems.append(f"drivers are {version} but packageManifest.json says {' / '.join(sorted(published))}")
 
     for p in problems:
         print(f"ERROR: {p}", file=sys.stderr)

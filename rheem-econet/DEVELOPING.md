@@ -61,4 +61,10 @@ Then open the device and click **Save Preferences** so it starts again on the ne
 1. Set the version in both drivers: the header `Version:` line and `DRIVER_VERSION`. A pre-release such as `0.4.0-beta.1` is fine on a branch.
 2. For the release itself, use the final version (`0.4.0`) in both drivers and in `packageManifest.json`, with `dateReleased` and `releaseNotes`. The release notes must not contain a double quote, backtick or dollar sign, because the release workflow passes them through a shell `echo`. `build.py --check` enforces both rules.
 3. Merge to `main`. HPM users get the update from this point.
+
+### Betas through HPM
+
+HPM can offer a beta to people who opt in (HPM Settings, install pre-release versions, then pick the package). In `packageManifest.json` on `main`, add `betaVersion` and `betaReleaseNotes` to the package, and a `betaLocation` raw URL to each driver, pointing at the beta branch.
+
+Number HPM betas with digits only, below the release they lead to: `0.9.1`, `0.9.2` and so on for 1.0. HPM drops everything but digits and dots before comparing versions, so `1.0.0-beta.2` would become 1.0.0.2, rank above 1.0.0, and testers would never be offered the release. HPM's comparison also treats a version as newer if any later part is bigger (it rates 0.5.2 above 0.9.1), so don't publish a stable release while a beta is out, or testers may be moved back to it. `build.py --check` accepts drivers that match either `version` or `betaVersion`. When the release ships, remove the beta keys.
 4. Tag `rheem-econet/vX.Y.Z` and push the tag. That creates the GitHub release.

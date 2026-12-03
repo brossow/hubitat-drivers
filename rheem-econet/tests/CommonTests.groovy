@@ -4,6 +4,15 @@
  * actually took effect.
  */
 class CommonTests {
+
+    // How a real thermostat reported an override (2026-12-03), line break and all
+    void testScheduleStatusArrivesOnOneLine() {
+        KINDS.each { k ->
+            def ctx = start(k, [:]) { it["@SCHEDULESTATUS"] = "Schedule overridden\n Until 02:13 AM" }
+            assert ctx.d.current("scheduleStatus") == "Schedule overridden Until 02:13 AM", k.toString()
+        }
+    }
+
     static final List<Map> KINDS = SelectionTests.KINDS
 
     static Map start(Map kind, Map unit = [:], Closure tweak = null) {

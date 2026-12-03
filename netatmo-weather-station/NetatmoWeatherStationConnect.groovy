@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Station - Hubitat App
- * Version: 0.6.3
+ * Version: 0.6.4
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -51,7 +51,7 @@ mappings {
     path("/webhook") { action: [POST: "webhookEvent"] }
 }
 
-private String appVersion() { return "0.6.3" }
+private String appVersion() { return "0.6.4" }
 private String netatmoApiBaseUrl() { return "https://api.netatmo.com" }
 private String netatmoAuthorizePath() { return "/oauth2/authorize" }
 private String netatmoTokenPath() { return "/oauth2/token" }
@@ -294,9 +294,9 @@ def mainPage() {
                     defaultValue: false,
                     required: false
                 paragraph webhookStatusText()
-                Map sample = atomicState.webhookLastPayload instanceof Map ? (Map)atomicState.webhookLastPayload : null
-                if (sample) {
-                    paragraph "<b>Latest webhook received</b> (${escapeHtml(formatTimestamp(sample.at))}), with names and IDs hidden:<pre style=\"white-space:pre-wrap;\">${escapeHtml(sample.json as String)}</pre>"
+                String samples = webhookSamplesHtml()
+                if (samples) {
+                    paragraph samples
                 }
             }
         }
@@ -313,6 +313,7 @@ def mainPage() {
             paragraph setupSaved()
                 ? "Changes on this page take effect when you click <b>Done</b> below."
                 : urgentCalloutHtml("<b>Don't forget:</b> click <b>Done</b> in the lower right to finish adding this integration.")
+            paragraph versionText()
         }
     }
 }
@@ -2155,10 +2156,7 @@ private void handleWebhookPayload(Map payload) {
     String pushType = stringValue(payload.push_type) ?: "unknown"
     atomicState.webhookLastEventAt = now()
     atomicState.webhookLastEventType = pushType
-    // Keep the most useful sample on show: a device event, once there has been one
-    if (pushType == "device_event" || !atomicState.webhookLastPayload) {
-        atomicState.webhookLastPayload = [at: now(), json: webhookDiagnosticJson(payload)]
-    }
+    saveWebhookSample(pushType, payload)
 
     switch (pushType) {
         case "webhook_activation":
@@ -2212,6 +2210,50 @@ private Boolean webhooksCoverPolling() {
 
 // The app page shows this so an event can be inspected and shared, so names, IDs and
 // addresses are hidden. It's capped because it lives in app state.
+// Read from appVersion(), not state, so it's right straight after a code update, before Done
+String versionText() {
+    return "<small>Netatmo Weather Station v${appVersion()}</small>"
+}
+
+private Integer webhookSampleLimit() { return 5 }
+
+// The latest sample of each webhook type, newest first. Before 0.6.4 only one sample was
+// kept (webhookLastPayload); it's carried over under the type its JSON names.
+Map webhookSamples() {
+    Map samples = atomicState.webhookSamples instanceof Map ? new LinkedHashMap((Map)atomicState.webhookSamples) : [:]
+    Map legacy = atomicState.webhookLastPayload instanceof Map ? (Map)atomicState.webhookLastPayload : null
+    if (legacy && samples.isEmpty()) {
+        String type = "unknown"
+        try {
+            Object parsed = new groovy.json.JsonSlurper().parseText(legacy.json as String)
+            type = parsed instanceof Map ? (stringValue(((Map)parsed).push_type) ?: "unknown") : "unknown"
+        } catch (Exception ignored) {
+        }
+        samples[type] = [at: legacy.at, json: legacy.json]
+    }
+    return samples.sort { -(safeLong(((Map)it.value).at) ?: 0L) }
+}
+
+private void saveWebhookSample(String pushType, Map payload) {
+    Map samples = webhookSamples()
+    samples.remove(pushType)
+    Map updated = [(pushType): [at: now(), json: webhookDiagnosticJson(payload)]]
+    samples.each { k, v -> if (updated.size() < webhookSampleLimit()) { updated[k] = v } }
+    atomicState.webhookSamples = updated
+    atomicState.webhookLastPayload = null
+}
+
+String webhookSamplesHtml() {
+    Map samples = webhookSamples()
+    if (samples.isEmpty()) {
+        return null
+    }
+    String items = samples.collect { type, sample ->
+        "<b>${escapeHtml(type as String)}</b> (${escapeHtml(formatTimestamp(((Map)sample).at))}):<pre style=\"white-space:pre-wrap;\">${escapeHtml(((Map)sample).json as String)}</pre>"
+    }.join("")
+    return "<b>Latest webhook of each type</b>, with names and IDs hidden:<br>${items}"
+}
+
 private String webhookDiagnosticJson(Map payload) {
     String json = groovy.json.JsonOutput.toJson(hideWebhookIdentifiers(payload))
     return json.length() > 4000 ? json.substring(0, 4000) + " ...(cut off)" : json

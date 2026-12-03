@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Base Station - Hubitat Driver
- * Version: 0.6.3
+ * Version: 0.6.4
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -45,10 +45,13 @@ metadata {
         attribute "placeAltitude", "number"
         attribute "placeTimezone", "string"
         attribute "lastUpdated", "string"
+        attribute "driverVersion", "string"
         attribute "stationName", "string"
         attribute "moduleName", "string"
     }
 }
+
+private String driverVersion() { return "0.6.4" }
 
 def installed() {
     log.info "Netatmo Weather Base Station installed"
@@ -112,6 +115,7 @@ def updatedFromParent(Map data) {
     sendEvent(name: "lastMessage", value: lastMessageValue)
     sendEventIfPresent("measurementTime", data.measurementTime)
     sendEvent(name: "lastUpdated", value: formatNow())
+    sendEvent(name: "driverVersion", value: driverVersion())
 }
 
 private void sendEventIfPresent(String name, Object value, String unit = null) {

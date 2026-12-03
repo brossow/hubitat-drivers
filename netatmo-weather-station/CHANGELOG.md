@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.4] - 2026-12-03
+
+Added:
+
+- **The integration's page shows its version** at the bottom, read from the code so it's right as soon as the code is updated. Requested in the community thread.
+- **Each device shows its driver's version** as a new `driverVersion` attribute, sent with every update from the app.
+
+Changed:
+
+- **The Webhooks section keeps the latest webhook of each type** (up to 5 types), not just the first one received, so events like `NAMain-alarm_event` can be seen. The sample kept by earlier versions carries over.
+- The README now says what testing has shown: for weather stations, Netatmo sends occasional alarm events but no reading updates, so polling does the work.
+
 ## [0.6.3] - 2026-12-01
 
 Netatmo has published its new limit: from 1 March 2027, **100 API calls per user per hour**, down from 500, across all endpoints.

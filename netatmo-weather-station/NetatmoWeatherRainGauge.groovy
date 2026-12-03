@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Rain Gauge - Hubitat Driver
- * Version: 0.6.3
+ * Version: 0.6.4
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -35,8 +35,11 @@ metadata {
         attribute "stationName", "string"
         attribute "moduleName", "string"
         attribute "lastUpdated", "string"
+        attribute "driverVersion", "string"
     }
 }
+
+private String driverVersion() { return "0.6.4" }
 
 def installed() {
     log.info "Netatmo Weather Rain Gauge installed"
@@ -88,6 +91,7 @@ def updatedFromParent(Map data) {
     sendEventIfPresent("lastMessage", lastMessageValue)
     sendEventIfPresent("measurementTime", data.measurementTime)
     sendEvent(name: "lastUpdated", value: formatNow())
+    sendEvent(name: "driverVersion", value: driverVersion())
 }
 
 private void sendEventIfPresent(String name, Object value, String unit = null) {

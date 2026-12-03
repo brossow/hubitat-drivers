@@ -62,6 +62,10 @@ Manual installation:
 
 This last step is required. Adding the code under **Apps code** only makes the integration *available to install*; it does not create a usable instance. You must add the user integration before you can enter any credentials.
 
+#### Which version you have
+
+From version 0.6.4, the integration's page shows its version at the bottom, and each device shows its driver's version as `driverVersion` under **Current States** after the next poll. Before that, the version is in the header at the top of each file in **Apps code** and **Drivers code**.
+
 #### Updating a manual install
 
 From version 0.6.2, each file knows where its latest version lives. To update, open the app and each driver in **Apps code** and **Drivers code**, click **Import**, and accept the address that's already filled in, then click **Save**. Update all six files, then open the integration and click **Done**. If you're updating from a version before 0.6.2, paste each file's raw GitHub address once; after that, the address is remembered.
@@ -169,7 +173,7 @@ Netatmo counts calls per user, and its announcement doesn't say whether other so
 
 Netatmo encourages moving to webhooks ahead of its lower limit, and weather stations are on its supported list.
 
-Treat this as a trial. On a real hub, registering, signature checks and removal all work, and Netatmo's activation event arrives. Device events are the ones that would replace polling, and none have arrived in testing so far, even though the station was reporting, so polling may still be doing the work. If that's what you see too, nothing is wrong, and reports in the community thread are welcome.
+Treat this as a trial. On real hubs, registering, signature checks and removal all work. But on the two stations tested so far, Netatmo has sent only an occasional `NAMain-alarm_event`, never a `device_event` with new readings, even through a windy day. So for weather stations, polling does the work, and with Netatmo's new limit it doesn't need replacing. If you see something different, especially a `device_event`, reports in the community thread are welcome.
 
 Webhooks are off unless you turn them on. To try them, turn on **Receive webhooks from Netatmo** in the **Webhooks (beta)** section and click **Done**. The integration registers the hub's cloud address with Netatmo, and the section shows whether that worked and when the latest webhook arrived. Turning the option off and clicking **Done**, or removing the integration, removes the registration.
 
@@ -178,7 +182,7 @@ How it works:
 - Each webhook is checked against the signature Netatmo sends, made with your Client Secret. Anything that doesn't match is rejected and counted in the **Webhooks (beta)** section.
 - A device webhook prompts the integration to read your station data straight away, at most once every 5 minutes. Netatmo doesn't document what a weather webhook contains, so the readings still come from the same place as polling.
 - Scheduled polls stand down while device webhooks are arriving, and pick up again by themselves if none has arrived for 30 minutes. Netatmo's other events, such as the one confirming registration, don't affect polling. Netatmo doesn't keep events it couldn't deliver, so polling stays configured as the safety net. **Run poll now** and device refreshes still work as usual.
-- The section shows the latest webhook with names, IDs and addresses hidden, so it can be checked or shared when troubleshooting.
+- The section shows the latest webhook of each type (up to 5 types), with names, IDs and addresses hidden, so they can be checked or shared when troubleshooting.
 
 Webhooks need Netatmo to reach your hub through Hubitat's cloud, so they don't arrive while the hub or its internet connection is down. The address includes the access token for this app's endpoint, and it's sent only to Netatmo.
 
@@ -217,6 +221,8 @@ Outdoor and additional indoor modules expose their measurement values, RF status
 Rain and wind gauges expose their measurement values, RF status, battery percentage, battery voltage, firmware, data types, and timestamps where Netatmo provides them. Rain and wind values depend on what Netatmo returns for active and reachable modules.
 
 Every device also reports `healthStatus`: `online` while Netatmo says the device is reachable, `offline` when it isn't. This is the attribute Hubitat uses for whether a device is reachable, so tools that watch device health pick it up, and you can trigger a rule on a module going `offline` (a flat battery, or a module out of radio range).
+
+Every device also reports `driverVersion`, the version of its driver code, sent with each update from the app.
 
 The base station uses Hubitat's standard `SoundPressureLevel` capability for Netatmo's numeric `Noise` value. It does not create a threshold-based sound detected/not detected event.
 

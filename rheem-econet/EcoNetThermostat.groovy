@@ -1076,6 +1076,7 @@ void applyLiveUpdate(String payload) {
     }
     def record = LIVE_RECORDS[device.id.toString()] as Map
     if (record == null) return   // nothing to merge into until a poll has run
+    if (onlyOverrideTimeDiffers(record["@SCHEDULESTATUS"], update["@SCHEDULESTATUS"])) update.remove("@SCHEDULESTATUS")
     def changed = mergeUpdate(record, update)
     if (!changed) return
     logDebug "Live update: ${scrub(JsonOutput.toJson(changed))}"
@@ -1118,6 +1119,21 @@ void confirmDialog(def dialog) {
     } else {
         logDebug "Live updates: confirmation dialog from EcoNet not accepted: ${scrub(JsonOutput.toJson(dialog))}"
     }
+}
+
+// Two presses a minute apart start two overrides, and the live stream keeps resending
+// the first one's end time while the poll and the app show the second (seen on a real
+// thermostat, 2026-12-04): the tile flipped between the two every couple of minutes.
+// So a live update that changes only an override's end time is left to the poll; one
+// that starts or ends an override still shows at once.
+boolean onlyOverrideTimeDiffers(def current, def incoming) {
+    if (current instanceof Map) current = current.value
+    if (incoming instanceof Map) incoming = incoming.value
+    if (current == null || incoming == null) return false
+    def strip = { it.toString().replaceAll(/(?i)\buntil\b.*/, "").replaceAll(/\s+/, " ").trim() }
+    def same = { it.toString().replaceAll(/\s+/, " ").trim() }
+    return (current.toString() =~ /(?i)\buntil\b/).find() && (incoming.toString() =~ /(?i)\buntil\b/).find() &&
+        same(current) != same(incoming) && strip(current) == strip(incoming)
 }
 
 /** Merge an update's fields into a record, as pyeconet does. Returns what changed. */

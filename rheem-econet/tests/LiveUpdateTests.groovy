@@ -71,6 +71,26 @@ class LiveUpdateTests {
         }
     }
 
+    // A real thermostat, 2026-12-04: two presses a minute apart, and the live stream kept
+    // resending the first override's end time while the poll and the app had the second
+    void testLiveUpdateLeavesAnOverridesEndTimeToThePoll() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.unit["@SCHEDULESTATUS"] = "Schedule overridden\n Until 11:58 AM"
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.current("scheduleStatus") == "Schedule overridden until 11:58 AM", k.file
+            send(ctx, ["@SCHEDULESTATUS": "Schedule overridden\n Until 11:57 AM"])
+            assert ctx.d.current("scheduleStatus") == "Schedule overridden until 11:58 AM", k.file
+            send(ctx, ["@SCHEDULESTATUS": "Following Schedule"])
+            assert ctx.d.current("scheduleStatus") == "Following Schedule", "ending an override shows at once"
+            send(ctx, ["@SCHEDULESTATUS": "Schedule overridden\n Until 01:15 PM"])
+            assert ctx.d.current("scheduleStatus") == "Schedule overridden until 01:15 PM", "starting one does too"
+            ctx.unit["@SCHEDULESTATUS"] = "Schedule overridden\n Until 01:16 PM"
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.current("scheduleStatus") == "Schedule overridden until 01:16 PM", "the poll sets the time"
+        }
+    }
+
     void testWifiSignalComesWithLiveUpdates() {
         KINDS.each { k ->
             def ctx = start(k)

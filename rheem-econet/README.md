@@ -172,7 +172,7 @@ Besides the standard `Thermostat` attributes:
 | `screenLock` | `locked` / `unlocked` | Whether the thermostat's own screen is locked. Only on units that report it |
 | `beep` | `enabled` / `disabled` | The thermostat's key-press beep. Only on units that report it |
 | `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
-| `scheduleStatus` | text | The unit's own schedule, e.g. `Following Schedule` or `Schedule overridden Until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule. Only on units that report it |
+| `scheduleStatus` | text | The unit's own schedule, e.g. `Following Schedule` or `Schedule overridden until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule. Only on units that report it |
 | `wifiSignal` | dBm | The unit's Wi-Fi signal. Only with live updates on, because Rheem sends it no other way |
 | `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
@@ -246,7 +246,7 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `compressorHealthStatus` | text | e.g. "Compressor life is normal" — heat pump units only |
 | `demandResponse` | `active` / `inactive` | Whether your utility is adjusting the heater right now (a load-control event). Only on units that report it |
 | `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
-| `scheduleStatus` | text | The heater's own schedule, e.g. `Following Schedule` or `Schedule overridden Until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule |
+| `scheduleStatus` | text | The heater's own schedule, e.g. `Following Schedule` or `Schedule overridden until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule |
 | `wifiSignal` | dBm | Only with live updates on, because Rheem sends it no other way |
 | `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 

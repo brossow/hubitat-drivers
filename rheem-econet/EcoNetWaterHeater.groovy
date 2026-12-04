@@ -1156,8 +1156,10 @@ void applyCommonAttributes(Map equip) {
     // has one. Empty means no schedule, and an empty event would be dropped.
     def schedule = equip["@SCHEDULESTATUS"]
     if (schedule instanceof Map) schedule = schedule.value
-    // An override arrives as "Schedule overridden\n Until 02:13 AM": one line reads better on a tile
-    if (schedule != null) sendEvent(name: "scheduleStatus", value: schedule.toString().replaceAll(/\s+/, " ").trim() ?: "none")
+    // An override arrives as "Schedule overridden\n Until 02:13 AM": one line, as a
+    // sentence ("Schedule overridden until 02:13 AM"), reads better on a tile
+    if (schedule != null) sendEvent(name: "scheduleStatus",
+        value: schedule.toString().replaceAll(/\s+/, " ").trim().replaceAll(/ Until\b/, " until") ?: "none")
 }
 
 // Once a session, at debug level: every field this unit reports and its value, so a

@@ -555,6 +555,8 @@ def findEnumIndex(List list, Closure predicate) {
 @Field Integer LIVE_RETRY_MAX           = 900    // …up to this cap
 @Field Integer RESUME_DIALOG_WINDOW     = 60     // seconds a resume's confirmation dialog is accepted for
 @Field Integer MQTT_IDLE_SECONDS        = 60     // close a command-only connection after this long unused
+@Field Integer LIVE_QUIET_SECONDS       = 180    // live updates this quiet when a poll finds a change: suspect…
+@Field Integer LIVE_CHECK_AFTER         = 15     // …and reconnect if nothing arrives in this many seconds
 
 // Fields that trigger an action rather than hold a setting, so there is nothing to
 // compare afterwards
@@ -563,6 +565,15 @@ def findEnumIndex(List list, Closure predicate) {
 // The selected unit's latest full record, for applying live updates, which carry only
 // the fields that changed. Memory only: the next poll fills it again after a restart.
 @Field static java.util.concurrent.ConcurrentHashMap LIVE_RECORDS = new java.util.concurrent.ConcurrentHashMap()
+
+// When each device's live connection last delivered anything, for noticing one that
+// stays connected but goes quiet. Memory only, like LIVE_RECORDS.
+@Field static java.util.concurrent.ConcurrentHashMap LIVE_HEARD_AT = new java.util.concurrent.ConcurrentHashMap()
+
+// Settings Rheem sends over live updates the moment they change. A poll that finds one
+// changed when live updates have said nothing means the connection has gone quiet.
+// Not the schedule status: its override end time is known to differ between the two.
+@Field List LIVE_WATCHED_FIELDS = ["@SETPOINT", "@HEATSETPOINT", "@COOLSETPOINT", "@MODE", "@AWAY", "@ENABLED", "@FANSPEED"]
 
 // Plain words for the fields commands change, for the "didn't take effect" warning
 @Field Map FIELD_WORDS = [
@@ -910,6 +921,7 @@ void parseLocations(List locations) {
 
     state.deviceId     = equip.device_name
     state.serialNumber = equip.serial_number
+    checkLiveMissedChange(LIVE_RECORDS[device.id.toString()] as Map, equip)
     LIVE_RECORDS[device.id.toString()] = copyRecord(equip)
     // Live updates connect once a unit is selected, since updates are matched to it.
     // After that the poll is the chance to notice a connection that dropped without
@@ -979,6 +991,7 @@ void logFields(Map equip) {
 void liveConnect() {
     if (!settings.liveUpdates || !state.userToken || !state.accountId) return
     state.remove("liveRetryAt")
+    state.remove("liveCheckAt")
     try {
         if (liveIsConnected()) interfaces.mqtt.disconnect()
         interfaces.mqtt.connect(MQTT_BROKER, "hubitat_${device.id}_${now()}".toString(),
@@ -994,6 +1007,7 @@ void liveConnect() {
 void liveDisconnect() {
     unschedule("liveConnect")
     state.remove("liveRetryAt")
+    state.remove("liveCheckAt")
     state.remove("mqttTokenHash")
     try {
         if (liveIsConnected()) interfaces.mqtt.disconnect()
@@ -1011,6 +1025,7 @@ boolean liveIsConnected() {
 }
 
 void liveConnected() {
+    LIVE_HEARD_AT[device.id.toString()] = now()
     sendEvent(name: "liveUpdateStatus", value: "connected")
     state.remove("liveFailures")
     if (state.liveDownLogged) {
@@ -1039,6 +1054,35 @@ void liveFailed(String reason) {
     }
 }
 
+// A connection can stay up while delivering nothing: on a real thermostat (2026-12-04)
+// it went quiet for 40 minutes with the hub still reporting it connected, and two
+// changes made in the Rheem app arrived only with the polls. Hubitat says nothing in
+// that case, so the poll checks: if it finds a watched setting changed and live updates
+// have been quiet for a while, the update may simply be on its way, so it waits a few
+// seconds, and reconnects if still nothing has arrived. A false alarm costs a reconnect.
+void checkLiveMissedChange(Map previous, Map equip) {
+    if (previous == null || !settings.liveUpdates || !liveIsConnected() || state.liveCheckAt) return
+    def missed = LIVE_WATCHED_FIELDS.findAll { k ->
+        previous.containsKey(k) && equip.containsKey(k) && fieldValue(previous[k]) != fieldValue(equip[k])
+    }
+    if (!missed) return
+    Long heard = LIVE_HEARD_AT[device.id.toString()] as Long
+    if (heard != null && now() - heard < LIVE_QUIET_SECONDS * 1000L) return
+    state.liveCheckAt = now()
+    logDebug "Live updates: the poll found ${missed.join(', ')} changed and nothing has arrived live; checking again in ${LIVE_CHECK_AFTER} s"
+    runIn(LIVE_CHECK_AFTER, "liveQuietCheck")
+}
+
+void liveQuietCheck() {
+    Long since = state.liveCheckAt as Long
+    state.remove("liveCheckAt")
+    if (since == null || !settings.liveUpdates) return
+    Long heard = LIVE_HEARD_AT[device.id.toString()] as Long
+    if (heard != null && heard >= since) return
+    log.info "${LOG_TAG}: live updates had stopped arriving although the connection was up, so it was reopened."
+    liveConnect()
+}
+
 /** Hubitat reports the MQTT connection's state changes here. */
 def mqttClientStatus(String status) {
     logDebug "MQTT: ${status}"
@@ -1056,6 +1100,7 @@ def mqttClientStatus(String status) {
 
 /** Hubitat delivers each MQTT message here. */
 def parse(String description) {
+    LIVE_HEARD_AT[device.id.toString()] = now()   // anything at all shows the connection is delivering
     def msg = interfaces.mqtt.parseMessage(description)
     applyLiveUpdate(msg?.payload as String)
 }

@@ -91,6 +91,59 @@ class LiveUpdateTests {
         }
     }
 
+    // A real thermostat, 2026-12-04: the connection stayed up and delivered nothing for
+    // 40 minutes, and changes made in the Rheem app arrived only with the polls
+    void testQuietConnectionIsReopenedWhenThePollFindsAMissedChange() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.advance(200_000)
+            ctx.unit["@AWAY"] = true
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.runInsFor("liveQuietCheck").size() == 1, k.file
+            assert ctx.mqtt.connects.size() == 1, "it waits in case the update is on its way"
+            ctx.d.advance(15_000)
+            ctx.d.fire("liveQuietCheck")
+            assert ctx.mqtt.connects.size() == 2, k.file
+            assert ctx.d.current("liveUpdateStatus") == "connected"
+            assert ctx.d.log.at("info").count { it.contains("live updates had stopped arriving") } == 1
+        }
+    }
+
+    void testLateLiveUpdateCancelsTheReconnect() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.advance(200_000)
+            ctx.unit["@AWAY"] = true
+            ctx.d.exec("fetchEquipment")
+            ctx.d.advance(1_000)
+            send(ctx, ["@AWAY": true])
+            ctx.d.advance(14_000)
+            ctx.d.fire("liveQuietCheck")
+            assert ctx.mqtt.connects.size() == 1, k.file
+        }
+    }
+
+    void testNoCheckWhenLiveUpdatesAreArrivingOrAlreadyHadTheChange() {
+        KINDS.each { k ->
+            def ctx = start(k)
+            ctx.d.advance(60_000)
+            ctx.unit["@AWAY"] = true
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.runInsFor("liveQuietCheck").isEmpty(), "heard from recently: " + k.file
+
+            send(ctx, ["@AWAY": false])
+            ctx.unit["@AWAY"] = false
+            ctx.d.advance(600_000)
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.runInsFor("liveQuietCheck").isEmpty(), "live updates already had it: " + k.file
+
+            ctx.d.advance(600_000)
+            ctx.unit["@SCHEDULESTATUS"] = "Schedule overridden\n Until 01:16 PM"
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.runInsFor("liveQuietCheck").isEmpty(), "schedule status isn't watched: " + k.file
+        }
+    }
+
     void testWifiSignalComesWithLiveUpdates() {
         KINDS.each { k ->
             def ctx = start(k)

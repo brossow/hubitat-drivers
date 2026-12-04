@@ -276,6 +276,7 @@ Normally the driver checks EcoNet on the poll interval, so a change made at the 
 
 - Polling carries on as before. It's still how the driver finds its unit, reads energy use, and catches up if the live connection drops, so you can lengthen the poll interval but shouldn't turn it off.
 - `liveUpdateStatus` shows whether the connection is up. If it drops, the driver logs one warning, keeps retrying (from 30 seconds, backing off to 15 minutes), and logs a line when it's back.
+- A connection can also go quiet without dropping: still shown as `connected`, but nothing arrives. When a poll finds a setting changed that live updates never delivered, the driver reopens the connection and logs a line. So with a long poll interval it can take that long to notice.
 - Each device makes its own connection.
 
 It's marked experimental because it depends on Hubitat's MQTT client and Rheem's broker behaving over long periods, which hasn't been tested widely yet.

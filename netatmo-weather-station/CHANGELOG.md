@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.5] - 2026-12-05
+
+Fixed:
+
+- **Webhook samples ran off the right edge of the page.** A sample is one long line with no spaces, so it couldn't wrap. It now wraps to fit. Reported in the community thread.
+
 ## [0.6.4] - 2026-12-03
 
 Added:

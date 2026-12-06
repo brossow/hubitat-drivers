@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Station - Hubitat App
- * Version: 0.6.4
+ * Version: 0.6.5
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -51,7 +51,7 @@ mappings {
     path("/webhook") { action: [POST: "webhookEvent"] }
 }
 
-private String appVersion() { return "0.6.4" }
+private String appVersion() { return "0.6.5" }
 private String netatmoApiBaseUrl() { return "https://api.netatmo.com" }
 private String netatmoAuthorizePath() { return "/oauth2/authorize" }
 private String netatmoTokenPath() { return "/oauth2/token" }
@@ -2249,7 +2249,7 @@ String webhookSamplesHtml() {
         return null
     }
     String items = samples.collect { type, sample ->
-        "<b>${escapeHtml(type as String)}</b> (${escapeHtml(formatTimestamp(((Map)sample).at))}):<pre style=\"white-space:pre-wrap;\">${escapeHtml(((Map)sample).json as String)}</pre>"
+        "<b>${escapeHtml(type as String)}</b> (${escapeHtml(formatTimestamp(((Map)sample).at))}):<pre style=\"white-space:pre-wrap;word-break:break-all;\">${escapeHtml(((Map)sample).json as String)}</pre>"
     }.join("")
     return "<b>Latest webhook of each type</b>, with names and IDs hidden:<br>${items}"
 }

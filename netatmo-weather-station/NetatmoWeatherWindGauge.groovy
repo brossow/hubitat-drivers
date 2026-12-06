@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Wind Gauge - Hubitat Driver
- * Version: 0.6.4
+ * Version: 0.6.5
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -46,7 +46,7 @@ metadata {
     }
 }
 
-private String driverVersion() { return "0.6.4" }
+private String driverVersion() { return "0.6.5" }
 
 def installed() {
     log.info "Netatmo Weather Wind Gauge installed"

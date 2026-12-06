@@ -787,6 +787,13 @@ test("samples: the page lists each type and hides IDs") {
   [html.contains("Latest webhook of each type") && html.contains("<b>NAMain-alarm_event</b>") && !html.contains("USER-1"), html]
 }
 
+test("samples: a long sample wraps instead of running off the page") {
+  def a = hookApp()
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1"])
+  String html = a.webhookSamplesHtml()
+  [html.contains("white-space:pre-wrap") && html.contains("word-break:break-all"), html]
+}
+
 test("samples: nothing to show before any webhook") {
   [hookApp().webhookSamplesHtml() == null, ""]
 }

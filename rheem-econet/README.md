@@ -26,7 +26,8 @@ Each driver is self-contained — no parent app required.
 | Water heater: energy use (new in 0.5.0) | Verified against the app on a Gen 5 heat pump unit; also reported by a Gen 4 |
 | Water heater: water use (new in 0.5.0) | Not yet confirmed — the Gen 5 heat pump unit doesn't report it |
 | Water heater: gas, tankless and electric-only units | Not yet tested — reports welcome |
-| New in 1.0: live updates, alert count, schedule status, the check that a setting took, thermostat dehumidifier / screen lock / beep, water heater demand response | Not yet tested on hardware — the 1.0 beta is for exactly this |
+| New in 1.0, thermostat: live updates (commands over the live connection, reconnects), alert count, schedule status, Resume Schedule, the check that a setting took, dehumidifier / screen lock / beep readings | Verified on a thermostat |
+| New in 1.0, water heater: live updates, Resume Schedule ending a vacation, demand response, gas energy in kBTU | Not yet tested on hardware — the 1.0 beta is for exactly this |
 
 ---
 
@@ -40,6 +41,8 @@ Two things to know before you start, because both surprise people:
 ### 1. Install the driver code
 
 **Via HPM:** search for **Rheem EcoNet** in Hubitat Package Manager and install it. That's this step done — skip to step 2.
+
+**Trying the 1.0 beta (December 2026):** in HPM, go to **Settings**, turn on **install pre-release versions** and pick Rheem EcoNet, then run **Update**. You'll get 0.9.1, the first 1.0 beta. When 1.0 comes out, HPM offers it to you like any other update.
 
 **Manually:**
 

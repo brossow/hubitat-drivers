@@ -1,6 +1,6 @@
 /**
  * Rheem EcoNet Thermostat — Hubitat Driver
- * Version: 1.0.0-dev
+ * Version: 0.9.1
  *
  * Inspired by the Home Assistant pyeconet integration.
  * Uses the ClearBlade cloud API at rheem.rheemconnect.com.
@@ -85,7 +85,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Constants  (@Field = script-level variable, accessible across all methods)
 // ---------------------------------------------------------------------------
-@Field String DRIVER_VERSION = "1.0.0-dev"
+@Field String DRIVER_VERSION = "0.9.1"
 @Field String LOG_TAG        = "EcoNet"
 @Field String UNIT_NOUN      = "thermostat"
 @Field String UNIT_TITLE     = "Thermostat"

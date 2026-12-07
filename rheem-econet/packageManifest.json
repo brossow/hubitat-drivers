@@ -5,6 +5,8 @@
   "version": "0.5.1",
   "dateReleased": "2026-11-30",
   "releaseNotes": "Fixes commands failing with 403 Forbidden. Since late November 2026, Rheem refuses the route earlier versions used to send commands, so mode, setpoint, fan and away changes from Hubitat stopped working while readings kept coming in. Commands now go over MQTT, the way the Rheem app and Home Assistant send them. Nothing to change after updating. Verified on a thermostat.",
+  "betaVersion": "0.9.1",
+  "betaReleaseNotes": "0.9.1 is the first 1.0 beta; 1.0 is planned for January 1, and from then on the attribute, command and preference names stay stable. New since 0.5.1: optional live updates, so changes at the unit or in the Rheem app show up within seconds instead of at the next poll, with commands sent over the same connection (experimental, off by default, and the only way Rheem sends Wi-Fi signal strength); alert count and schedule status, plus a Resume Schedule command; a check that each setting actually takes, so a unit that ignores a change is reported instead of quietly flipping back; thermostat dehumidifier setpoint, screen lock and key beep; water heater demand response, and gas heaters report energy in kBTU like the app. Setpoints asked for in half degrees now move a whole degree in the direction asked. Water heaters on vacation ignore mode and away changes until it ends, and the driver now says so and points to Resume Schedule. The driver version under Data updates at the next poll after an update. Both drivers cope with fields shaped in ways not seen before. Please report how it goes in the community thread.",
   "documentationLink": "https://github.com/brossow/hubitat-drivers/tree/main/rheem-econet",
   "communityLink": "https://community.hubitat.com/t/drivers-rheem-econet-thermostat-water-heater/163127",
   "licenseFile": "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/rheem-econet/LICENSE",
@@ -15,6 +17,7 @@
       "name": "Rheem EcoNet Thermostat",
       "namespace": "brossow",
       "location": "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/rheem-econet/EcoNetThermostat.groovy",
+      "betaLocation": "https://raw.githubusercontent.com/brossow/hubitat-drivers/rheem-econet-1.0-dev/rheem-econet/EcoNetThermostat.groovy",
       "required": false,
       "primaryType": "Driver"
     },
@@ -23,6 +26,7 @@
       "name": "Rheem EcoNet Water Heater",
       "namespace": "brossow",
       "location": "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/rheem-econet/EcoNetWaterHeater.groovy",
+      "betaLocation": "https://raw.githubusercontent.com/brossow/hubitat-drivers/rheem-econet-1.0-dev/rheem-econet/EcoNetWaterHeater.groovy",
       "required": false,
       "primaryType": "Driver"
     }

@@ -617,8 +617,12 @@ void applyLiveUpdate(String payload) {
 // will end Away Event") over MQTT and waits for its message to be sent back. That
 // only arrives with live updates on, and it is accepted only while a resume this
 // driver sent is outstanding, never any dialog that happens along.
+//
+// The command takes no parameter, but Rule Machine makes it easy to add one to a
+// custom action, and resumeSchedule("resume") then failed before the driver ran
+// (MissingMethodException, community post #58, 2026-12-12). Any argument is ignored.
 // ---------------------------------------------------------------------------
-def resumeSchedule() {
+def resumeSchedule(ignored = null) {
     logDebug "resumeSchedule()"
     if (device.currentValue("scheduleStatus") == null) {
         log.error "${LOG_TAG}: this ${UNIT_NOUN} doesn't report a schedule, so there's nothing to resume"

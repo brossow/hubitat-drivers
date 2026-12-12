@@ -43,7 +43,7 @@ Two things to know before you start, because both surprise people:
 
 **Via HPM:** search for **Rheem EcoNet** in Hubitat Package Manager and install it. That's this step done — skip to step 2.
 
-**Trying the 1.0 beta (December 2026):** in HPM, go to **Settings**, turn on **install pre-release versions** and pick Rheem EcoNet, then run **Update**. You'll get 0.9.1, the first 1.0 beta. When 1.0 comes out, HPM offers it to you like any other update.
+**Trying the 1.0 beta (December 2026):** in HPM, go to **Settings**, turn on **install pre-release versions** and pick Rheem EcoNet, then run **Update**. You'll get the latest 1.0 beta (0.9.2 as of December 12). When 1.0 comes out, HPM offers it to you like any other update.
 
 **Manually:**
 
@@ -254,7 +254,9 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `wifiSignal` | dBm | Only with live updates on, because Rheem sends it no other way |
 | `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
-`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override, away or vacation included, and puts the heater back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection.
+`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override, away or vacation included, and puts the heater back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection. In Rule Machine, it's a custom action with no parameter (since 0.9.2, a parameter added by mistake is ignored).
+
+**On a dashboard**, use the **Thermostat** template to change the setpoint: its up and down buttons call `setHeatingSetpoint`. An Attribute tile only displays the value. A community user confirmed this on a Gen 5 heat pump heater; the tile also shows fields that don't apply to a water heater, which you can hide with the dashboard's CSS.
 
 The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Water use is reported where the heater measures it.
 

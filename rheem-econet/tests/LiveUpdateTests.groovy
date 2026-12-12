@@ -267,6 +267,14 @@ class LiveUpdateTests {
         }
     }
 
+    void testResumeScheduleIgnoresAParameterFromRuleMachine() {
+        KINDS.each { k ->
+            def ctx = withSchedule(k, [:])
+            ctx.d.exec("resumeSchedule", "resume")
+            assert ctx.api.lastCommand() == ["@SCHEDULERESUME": "resume"], k.file
+        }
+    }
+
     void testResumeConfirmsTheCloudsDialogOnlyWhenItAskedForOne() {
         KINDS.each { k ->
             def ctx = withSchedule(k)

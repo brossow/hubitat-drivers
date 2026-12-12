@@ -19,7 +19,7 @@ Each driver is self-contained — no parent app required.
 | Thermostat: several thermostats on one account | Verified by a community user |
 | Thermostat: zoned systems | Not yet tested — reports welcome |
 | Water heater: heat pump Gen 4 and Gen 5 (modes, setpoint, on/off) | Verified by community users |
-| Commands over MQTT (new in 0.5.1) | Verified on a thermostat; water heater commands use the same code but haven't been tried on one yet |
+| Commands over MQTT (new in 0.5.1) | Verified on a thermostat, and on a Gen 5 heat pump water heater by a community user |
 | Water heater: away mode | Rheem accepts the command, but on a Gen 4 heat pump unit the app didn't show the heater as away. Under investigation |
 | Water heater: hot water level | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
 | Water heater: Product Health (new in 0.5.0) | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
@@ -27,7 +27,8 @@ Each driver is self-contained — no parent app required.
 | Water heater: water use (new in 0.5.0) | Not yet confirmed — the Gen 5 heat pump unit doesn't report it |
 | Water heater: gas, tankless and electric-only units | Not yet tested — reports welcome |
 | New in 1.0, thermostat: live updates (commands over the live connection, reconnects), alert count, schedule status, Resume Schedule, the check that a setting took, dehumidifier / screen lock / beep readings | Verified on a thermostat |
-| New in 1.0, water heater: live updates, Resume Schedule ending a vacation, demand response, gas energy in kBTU | Not yet tested on hardware — the 1.0 beta is for exactly this |
+| New in 1.0, water heater: live updates, and Resume Schedule ending a vacation started from Hubitat | Verified by a community user on a Gen 5 heat pump unit |
+| New in 1.0, water heater: demand response, gas energy in kBTU | Not yet tested on hardware — the 1.0 beta is for exactly this |
 
 ---
 

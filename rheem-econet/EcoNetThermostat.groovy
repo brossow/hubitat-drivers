@@ -131,7 +131,7 @@ String fanKey(String text) {
 // ---------------------------------------------------------------------------
 // Lifecycle  (installed, updated and refresh are in the shared code)
 // ---------------------------------------------------------------------------
-def initialize() {
+def initialize(ignored = null) {
     logDebug "Initializing"
     state.clear()
     startSession()
@@ -309,19 +309,28 @@ void updateAttributes(Map equip) {
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
-def heat()           { setThermostatMode("heat") }
-def cool()           { setThermostatMode("cool") }
-def auto()           { setThermostatMode("auto") }
-def off()            { setThermostatMode("off") }
-def emergencyHeat()  { setThermostatMode("emergency heat") }
-def fanAuto()        { setThermostatFanMode("auto") }
-def fanCirculate()   { setThermostatFanMode("circulate") }
-def fanOn()          { setThermostatFanMode("on") }
+// Commands that take no value accept one and ignore it, as Rule Machine makes it easy to
+// add one (see "Command values" in the shared code).
+def heat(ignored = null)          { setThermostatMode("heat") }
+def cool(ignored = null)          { setThermostatMode("cool") }
+def auto(ignored = null)          { setThermostatMode("auto") }
+def off(ignored = null)           { setThermostatMode("off") }
+def emergencyHeat(ignored = null) { setThermostatMode("emergency heat") }
+def fanAuto(ignored = null)       { setThermostatFanMode("auto") }
+def fanCirculate(ignored = null)  { setThermostatFanMode("circulate") }
+def fanOn(ignored = null)         { setThermostatFanMode("on") }
 
-def setThermostatMode(String hubMode) {
-    logDebug "setThermostatMode(${hubMode})"
+// Part of the Thermostat capability, so an app can call it; EcoNet schedules are only
+// set in the Rheem app.
+def setSchedule(ignored = null) {
+    log.warn "${LOG_TAG}: setSchedule isn't supported; set the schedule in the Rheem app"
+}
+
+def setThermostatMode(requested) {
+    logDebug "setThermostatMode(${requested})"
+    def hubMode = choiceText(requested)
     def econetKey = HUB_MODE_TO_ECONET[hubMode]
-    if (!econetKey) { log.error "${LOG_TAG}: unknown thermostat mode '${hubMode}'"; return }
+    if (!econetKey) { log.error "${LOG_TAG}: unknown thermostat mode '${requested}'"; return }
 
     def enumText = state.modeEnumText as List
     if (!enumText) { log.error "${LOG_TAG}: modes not known yet — run refresh() first"; return }
@@ -338,19 +347,20 @@ def setThermostatMode(String hubMode) {
 // The Thermostat capability supplies auto()/cool()/heat()/emergencyHeat()/off()
 // but nothing for "fan only", so selecting it threw MissingMethodException.
 // Groovy allows a quoted method name, which is what the UI actually calls.
-def "fan only"() {
+def "fan only"(ignored = null) {
     setThermostatMode("fan only")
 }
 
 // Declared command, so dashboards and Rule Machine can reach fan-only too.
-def fanOnly() {
+def fanOnly(ignored = null) {
     setThermostatMode("fan only")
 }
 
 // Untyped on purpose: dashboards, rules and Maker API pass numbers of every type, or text.
 def setHeatingSetpoint(value) {
     logDebug "setHeatingSetpoint(${value})"
-    BigDecimal temp = value as BigDecimal
+    BigDecimal temp = numberArg(value, "heating setpoint")
+    if (temp == null) return
     def unit = tempUnitLabel()
     def lo = toDisplayTemp(state.heatSpLow as Integer ?: 40)
     def hi = toDisplayTemp(state.heatSpHigh as Integer ?: 90)
@@ -388,7 +398,8 @@ def setHeatingSetpoint(value) {
 // Untyped on purpose: dashboards, rules and Maker API pass numbers of every type, or text.
 def setCoolingSetpoint(value) {
     logDebug "setCoolingSetpoint(${value})"
-    BigDecimal temp = value as BigDecimal
+    BigDecimal temp = numberArg(value, "cooling setpoint")
+    if (temp == null) return
     def unit = tempUnitLabel()
     def lo = toDisplayTemp(state.coolSpLow as Integer ?: 60)
     def hi = toDisplayTemp(state.coolSpHigh as Integer ?: 99)
@@ -422,8 +433,14 @@ def setCoolingSetpoint(value) {
     if (newHeatF != null) sendEvent(name: "heatingSetpoint", value: toDisplayTemp(newHeatF), unit: unit)
 }
 
-def setThermostatFanMode(String hubFanMode) {
-    logDebug "setThermostatFanMode(${hubFanMode})"
+def setThermostatFanMode(requested) {
+    logDebug "setThermostatFanMode(${requested})"
+    // Anything but auto used to turn the fan on, a typo or a blank included
+    def hubFanMode = choiceText(requested)
+    if (!(hubFanMode in ["auto", "on", "circulate"])) {
+        log.error "${LOG_TAG}: unknown fan mode '${requested}'; use auto, on or circulate"
+        return
+    }
 
     // Prefer @FANMODE if the device exposes it
     def fanModeEnum = state.fanModeEnumText as List
@@ -464,8 +481,10 @@ String reportedFanMode(String hubFanMode) {
     return (hubFanMode == "auto") ? "auto" : "circulate"
 }
 
-def setFanSpeed(String speed) {
-    logDebug "setFanSpeed(${speed})"
+def setFanSpeed(requested) {
+    logDebug "setFanSpeed(${requested})"
+    def speed = choiceText(requested)
+    if (!speed) { log.error "${LOG_TAG}: setFanSpeed needs a speed"; return }
     def targetKey = speed.toUpperCase().replace(" ", "_")
 
     def enumText = state.fanSpeedEnumText as List
@@ -484,10 +503,12 @@ def setFanSpeed(String speed) {
     if (publishCommand(["@FANSPEED": idx])) sendEvent(name: "fanSpeed", value: speed)
 }
 
-def setAwayMode(String mode) {
+def setAwayMode(mode) {
     logDebug "setAwayMode(${mode})"
-    def away = (mode == "away")
-    if (publishCommand(["@AWAY": away])) sendEvent(name: "awayMode", value: mode)
+    // Anything but exactly "away" used to set home, "Away" included
+    Boolean away = awayArg(mode)
+    if (away == null) return
+    if (publishCommand(["@AWAY": away])) sendEvent(name: "awayMode", value: away ? "away" : "home")
 }
 
 // Untyped on purpose: dashboards, rules and Maker API pass numbers of every type, or text.
@@ -497,7 +518,9 @@ def setDehumidifierSetpoint(value) {
         log.error "${LOG_TAG}: this thermostat doesn't report a dehumidifier setpoint, so it can't be set"
         return
     }
-    int humidity = (value as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    BigDecimal requested = numberArg(value, "dehumidifier setpoint")
+    if (requested == null) return
+    int humidity = requested.setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
     int lo = state.dehumLow as Integer
     int hi = state.dehumHigh as Integer
     if (humidity < lo || humidity > hi) {
@@ -624,7 +647,7 @@ def uninstalled() {
     liveDisconnect()
 }
 
-def refresh() {
+def refresh(ignored = null) {
     if (state.userToken) {
         fetchEquipment()
         return
@@ -1654,6 +1677,39 @@ String maskEmail(def email) {
     if (!s) return "(none)"
     int at = s.indexOf("@")
     return at > 0 ? "${s[0]}…${s.substring(at)}" : "…"
+}
+
+// ---------------------------------------------------------------------------
+// Command values
+//
+// Commands arrive from the device page, dashboards, Rule Machine, webCoRE and Maker
+// API, and the value can come in any shape: numbers as text (Maker API sends nothing
+// else), other capitalisation, stray spaces, nothing at all, or a value added to a
+// command that takes none (a Rule Machine custom action, community post #58). A value
+// the driver can't read is refused with an error naming it; it never falls back to
+// some default action.
+// ---------------------------------------------------------------------------
+/** A command's choice as lower-case text with spaces tidied, or null if none was given. */
+String choiceText(def value) {
+    def s = value?.toString()?.trim()?.replaceAll(/\s+/, " ")?.toLowerCase()
+    return s ?: null
+}
+
+/** A command's number, or null after logging why the value can't be used. */
+BigDecimal numberArg(def value, String what) {
+    def s = value?.toString()?.trim()
+    if (s && s.isNumber()) return s as BigDecimal
+    log.error "${LOG_TAG}: ${what} needs a number, but got '${value}'"
+    return null
+}
+
+/** true for away, false for home, or null after logging that the value means neither. */
+Boolean awayArg(def value) {
+    def s = choiceText(value)
+    if (s in ["away", "true", "1", "yes"]) return true
+    if (s in ["home", "false", "0", "no"])  return false
+    log.error "${LOG_TAG}: away mode '${value}' not recognised; use away or home"
+    return null
 }
 
 void logsOff() {

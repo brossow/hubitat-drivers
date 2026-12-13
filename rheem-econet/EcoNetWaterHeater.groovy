@@ -151,7 +151,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Lifecycle  (installed, updated and refresh are in the shared code)
 // ---------------------------------------------------------------------------
-def initialize() {
+def initialize(ignored = null) {
     logDebug "Initializing"
     // Start clean, but keep the mode on() restores: initialize also runs at every hub
     // startup, and wiping it there meant on() forgot a mode the user had set.
@@ -575,7 +575,7 @@ def parseHotWaterLevel(String icon) {
 // Commands
 // ---------------------------------------------------------------------------
 // Switch capability
-def on() {
+def on(ignored = null) {
     // Restore last known active mode; fall back to a type-appropriate default
     def mode = state.lastActiveMode as String
     if (!mode && (state.supportsOnOff as Boolean)) {
@@ -592,13 +592,14 @@ def on() {
     setWaterHeaterMode(mode)
 }
 
-def off() {
+def off(ignored = null) {
     setWaterHeaterMode("off")
 }
 
 def setHeatingSetpoint(temp) {
     logDebug "setHeatingSetpoint(${temp})"
-    def t    = temp as BigDecimal
+    def t    = numberArg(temp, "setpoint")
+    if (t == null) return
     def lo   = toDisplayTemp(state.setpointLow  as Integer ?: 90)
     def hi   = toDisplayTemp(state.setpointHigh as Integer ?: 140)
     def unit = tempUnitLabel()
@@ -614,8 +615,10 @@ def setHeatingSetpoint(temp) {
     sendEvent(name: "thermostatSetpoint", value: toDisplayTemp(tempF), unit: unit)
 }
 
-def setWaterHeaterMode(String mode) {
-    logDebug "setWaterHeaterMode(${mode})"
+def setWaterHeaterMode(requested) {
+    logDebug "setWaterHeaterMode(${requested})"
+    def mode = choiceText(requested)
+    if (!mode) { log.error "${LOG_TAG}: setWaterHeaterMode needs a mode"; return }
     if (mode != "vacation") warnIfOnVacation("mode")
     def payload = buildModePayload(mode)
     if (payload == null) return   // error already logged in buildModePayload
@@ -628,10 +631,13 @@ def setWaterHeaterMode(String mode) {
     if (mode == "vacation") state.vacationSent = true
 }
 
-def setAwayMode(String mode) {
+def setAwayMode(mode) {
     logDebug "setAwayMode(${mode})"
+    // Anything but exactly "away" used to set home, "Away" included
+    Boolean away = awayArg(mode)
+    if (away == null) return
     warnIfOnVacation("away mode")
-    if (publishCommand(["@AWAY": (mode == "away")])) sendEvent(name: "awayMode", value: mode)
+    if (publishCommand(["@AWAY": away])) sendEvent(name: "awayMode", value: away ? "away" : "home")
 }
 
 // Vacation starts an Away event, and while it runs the heater ignores mode, on/off and
@@ -648,8 +654,9 @@ private void warnIfOnVacation(String what) {
 
 // ThermostatMode capability — maps RM thermostat modes to water heater modes.
 // "heat" resolves to the best available heating mode on this device.
-def setThermostatMode(String thermostatMode) {
-    logDebug "setThermostatMode(${thermostatMode})"
+def setThermostatMode(requested) {
+    logDebug "setThermostatMode(${requested})"
+    def thermostatMode = choiceText(requested)
     def supported = (state.supportedModesList ?: []) as List
     switch (thermostatMode) {
         case "off":
@@ -677,13 +684,28 @@ def setThermostatMode(String thermostatMode) {
     }
 }
 
-def heat()          { setThermostatMode("heat") }
-def auto()          { setThermostatMode("auto") }
-def emergencyHeat() { setThermostatMode("emergency heat") }
+// Commands that take no value accept one and ignore it, as Rule Machine makes it easy to
+// add one (see "Command values" in the shared code).
+def heat(ignored = null)          { setThermostatMode("heat") }
+def auto(ignored = null)          { setThermostatMode("auto") }
+def emergencyHeat(ignored = null) { setThermostatMode("emergency heat") }
 
 // The ThermostatMode capability declares cool(), and a dashboard tile or rule can call
 // it. Without a definition that call throws MissingMethodException.
-def cool()          { setThermostatMode("cool") }
+def cool(ignored = null)          { setThermostatMode("cool") }
+
+// The Thermostat dashboard tile works with a water heater (community post #58), but it
+// also has cooling and fan controls, and a tap on one calls these. Without them it
+// throws an error. Not declared commands: they only catch those calls.
+def setCoolingSetpoint(ignored = null) {
+    log.warn "${LOG_TAG}: a water heater has no cooling setpoint — ignored"
+}
+def setThermostatFanMode(ignored = null) {
+    log.warn "${LOG_TAG}: a water heater has no fan — ignored"
+}
+def fanAuto(ignored = null)      { setThermostatFanMode() }
+def fanOn(ignored = null)        { setThermostatFanMode() }
+def fanCirculate(ignored = null) { setThermostatFanMode() }
 
 // Build the MQTT payload for a mode change.
 // Correctly handles all three device control styles and the ELECTRICGAS dual-mode entry.
@@ -836,7 +858,7 @@ def uninstalled() {
     liveDisconnect()
 }
 
-def refresh() {
+def refresh(ignored = null) {
     if (state.userToken) {
         fetchEquipment()
         return
@@ -1866,6 +1888,39 @@ String maskEmail(def email) {
     if (!s) return "(none)"
     int at = s.indexOf("@")
     return at > 0 ? "${s[0]}…${s.substring(at)}" : "…"
+}
+
+// ---------------------------------------------------------------------------
+// Command values
+//
+// Commands arrive from the device page, dashboards, Rule Machine, webCoRE and Maker
+// API, and the value can come in any shape: numbers as text (Maker API sends nothing
+// else), other capitalisation, stray spaces, nothing at all, or a value added to a
+// command that takes none (a Rule Machine custom action, community post #58). A value
+// the driver can't read is refused with an error naming it; it never falls back to
+// some default action.
+// ---------------------------------------------------------------------------
+/** A command's choice as lower-case text with spaces tidied, or null if none was given. */
+String choiceText(def value) {
+    def s = value?.toString()?.trim()?.replaceAll(/\s+/, " ")?.toLowerCase()
+    return s ?: null
+}
+
+/** A command's number, or null after logging why the value can't be used. */
+BigDecimal numberArg(def value, String what) {
+    def s = value?.toString()?.trim()
+    if (s && s.isNumber()) return s as BigDecimal
+    log.error "${LOG_TAG}: ${what} needs a number, but got '${value}'"
+    return null
+}
+
+/** true for away, false for home, or null after logging that the value means neither. */
+Boolean awayArg(def value) {
+    def s = choiceText(value)
+    if (s in ["away", "true", "1", "yes"]) return true
+    if (s in ["home", "false", "0", "no"])  return false
+    log.error "${LOG_TAG}: away mode '${value}' not recognised; use away or home"
+    return null
 }
 
 void logsOff() {

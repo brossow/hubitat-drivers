@@ -101,7 +101,7 @@ def uninstalled() {
     liveDisconnect()
 }
 
-def refresh() {
+def refresh(ignored = null) {
     if (state.userToken) {
         fetchEquipment()
         return
@@ -1131,6 +1131,39 @@ String maskEmail(def email) {
     if (!s) return "(none)"
     int at = s.indexOf("@")
     return at > 0 ? "${s[0]}…${s.substring(at)}" : "…"
+}
+
+// ---------------------------------------------------------------------------
+// Command values
+//
+// Commands arrive from the device page, dashboards, Rule Machine, webCoRE and Maker
+// API, and the value can come in any shape: numbers as text (Maker API sends nothing
+// else), other capitalisation, stray spaces, nothing at all, or a value added to a
+// command that takes none (a Rule Machine custom action, community post #58). A value
+// the driver can't read is refused with an error naming it; it never falls back to
+// some default action.
+// ---------------------------------------------------------------------------
+/** A command's choice as lower-case text with spaces tidied, or null if none was given. */
+String choiceText(def value) {
+    def s = value?.toString()?.trim()?.replaceAll(/\s+/, " ")?.toLowerCase()
+    return s ?: null
+}
+
+/** A command's number, or null after logging why the value can't be used. */
+BigDecimal numberArg(def value, String what) {
+    def s = value?.toString()?.trim()
+    if (s && s.isNumber()) return s as BigDecimal
+    log.error "${LOG_TAG}: ${what} needs a number, but got '${value}'"
+    return null
+}
+
+/** true for away, false for home, or null after logging that the value means neither. */
+Boolean awayArg(def value) {
+    def s = choiceText(value)
+    if (s in ["away", "true", "1", "yes"]) return true
+    if (s in ["home", "false", "0", "no"])  return false
+    log.error "${LOG_TAG}: away mode '${value}' not recognised; use away or home"
+    return null
 }
 
 void logsOff() {

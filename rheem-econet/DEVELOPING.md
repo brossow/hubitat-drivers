@@ -38,6 +38,7 @@ The suites:
 - **ThermostatTests**, **WaterHeaterTests** — attributes and commands.
 - **CommonTests** — what both drivers share beyond login: alert count, schedule status, the field log, and the check that a command took effect.
 - **LiveUpdateTests** — the optional MQTT connection: connecting, reconnecting, merging partial updates. Hubitat's MQTT client is faked in `DriverBase.groovy`; the hub's real message format isn't, so live updates still need a hub test.
+- **CommandInputTests** — every command, declared or implied by a capability, is called with the values other apps really send: none, an extra one, null, text for numbers, other capitalisation, junk. None may throw, and a value the driver can't read must be refused, never turned into a default action. A new command is covered automatically; a new capability needs its commands added to `CAPABILITY_COMMANDS`.
 - **LogPrivacyTests** — no log line may contain a full serial, device id, account id, email address, token or password.
 - **SurfaceTests** — the declared surface matches `tests/surface/`. 1.0 is a promise about these names, so changing one should be a decision. When it is one, run `UPDATE_SURFACE=1 tests/run.sh Surface` and commit the new snapshot along with the change.
 

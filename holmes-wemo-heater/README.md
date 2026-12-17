@@ -6,12 +6,24 @@ Belkin ended Wemo support on January 31, 2026, so the Wemo app no longer works w
 
 Holmes and Wemo are trademarks of their owners. This driver isn't made or endorsed by them.
 
+## Read this first: Off means off-line
+
+**When one of these heaters turns off, its Wi-Fi turns off too**, about a minute later. After that nothing on the network can reach it, and only the power button on the heater turns it back on. That happens however it's switched off: from its own buttons, when its own timer runs out, or by a remote command.
+
+So this driver doesn't turn the heater fully off unless you've told it to:
+
+- **By default, Off puts the heater in Frost Protect.** It stays on Wi-Fi and only heats if the room drops below 40 °F (4 °C). The device shows `switch` off and `thermostatMode` off, so dashboards, rules and voice assistants treat it as off.
+- **To have Off really turn the heater off**, choose *Really off* under **What Off does** in Preferences, save, then tick the confirmation that appears and save again. Only do this if someone will always be around to press the power button.
+- **The auto-off timer runs on the hub**, not in the heater, and when it ends it does what Off does. The heater's own timer always ends in a real off, so the driver never sets it. If someone sets it with the heater's buttons, the driver logs a warning.
+
+The driver can't do anything about a power cut or someone pressing the heater's power button. If the heater stops answering after being seen off, the log says the power button is needed.
+
 ## What it does
 
 - Heater mode: **Off**, **Frost Protect**, **High**, **Low** or **EcoSmart**
 - Setpoint and room temperature, as a Hubitat thermostat (off and heat), so it works with dashboards, Rule Machine, Thermostat Scheduler and voice assistants
-- On/off switch
-- Auto-off timer: set it, see the minutes left, cancel it
+- On/off switch, with Off that keeps the heater reachable (see above)
+- Auto-off timer, run by the hub: set it, see the minutes left, cancel it
 - Live updates: the heater tells the hub about changes as they happen, including ones made with the buttons on the heater
 - Online/offline status, and Wi-Fi signal strength
 
@@ -43,12 +55,12 @@ On its first refresh the driver changes the device's **Device Network Id** to th
 | Attribute | Values | Notes |
 |---|---|---|
 | `heaterMode` | off, frostProtect, high, low, ecoSmart | The heater's own mode names |
-| `switch` | on, off | On means any mode except Off |
-| `thermostatMode` | off, heat | Every mode except Off counts as heat |
+| `switch` | on, off | Off when the heater is off, and also in Frost Protect unless Off is set to *Really off* |
+| `thermostatMode` | off, heat | Same as `switch`: off or heat |
 | `heatingSetpoint`, `thermostatSetpoint` | number | Whole degrees |
 | `temperature` | number | Room temperature from the heater's own sensor |
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
-| `timeRemaining` | minutes | Auto-off timer; 0 when no timer is set |
+| `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |
 | `signalStrength` | 0–100 | Wi-Fi signal as the heater reports it; checked every 30 minutes |
 | `supportedThermostatModes`, `supportedThermostatFanModes`, `thermostatFanMode` | | Fixed values the Thermostat capability expects |
@@ -61,12 +73,12 @@ The device's **Data** section also shows the heater's firmware, model, brand and
 | Command | What it does |
 |---|---|
 | **On** / **Heat** | Turns the heater on in the mode chosen in Preferences (by default, the last heating mode used) |
-| **Off** | Turns it off. This also clears any auto-off timer. |
-| **Set Heater Mode** | Off, Frost Protect, High, Low or EcoSmart |
+| **Off** | Frost Protect by default; a real off only if you've chosen and confirmed that in Preferences. See [Read this first](#read-this-first-off-means-off-line). |
+| **Set Heater Mode** | Off, Frost Protect, High, Low or EcoSmart. *Off* follows the same rule as the Off command. |
 | **Set Heating Setpoint** | 40–85 °F (about 4–29 °C), whole degrees. Values outside the range are clamped, with a warning in the log. |
 | **Set Thermostat Mode** | off or heat. Other thermostat modes log a warning and do nothing. |
-| **Set Auto Off Timer** | Turns the heater off after 1–1440 minutes. If the heater is off, it's turned on first. |
-| **Cancel Auto Off Timer** | See below |
+| **Set Auto Off Timer** | After 1–1440 minutes, does what Off does. If the heater is off or in Frost Protect, it's turned on first. |
+| **Cancel Auto Off Timer** | Cancels the driver's timer. A timer set on the heater's own buttons can only be cancelled there. |
 | **Refresh** | Reads everything again |
 
 Cooling, fan and schedule commands are part of Hubitat's Thermostat capability, but this heater can't do them. They log a warning and do nothing.
@@ -81,15 +93,18 @@ A setpoint sent while the heater is in Frost Protect is saved for later and used
 
 In EcoSmart the heater chooses between High and Low itself to hold the setpoint.
 
-### Cancelling the timer
+### The auto-off timer
 
-The heater has no "cancel timer" command. Switching it off clears the timer, so **Cancel Auto Off Timer** switches the heater off and straight back to the same mode and setpoint. You may hear it click off and on.
+The timer runs on the hub, keeps going through Save Preferences and hub restarts, and counts down in `timeRemaining` once a minute. When it ends it does what Off does, so by default the heater goes to Frost Protect and stays reachable.
+
+The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `timeRemaining` and logs a warning. It can't cancel it remotely, because the heater's only way to cancel its timer is switching off. Cancel it at the heater.
 
 ## Preferences
 
 | Preference | Default | |
 |---|---|---|
 | Heater IP address | | Required |
+| What Off does | Frost Protect | *Really off* needs a second save with the confirmation ticked. Switching back to Frost Protect clears the confirmation. |
 | Port | blank | Leave blank. The heater listens on one of ports 49152–49155 (usually 49153) and can move after it restarts. The driver finds it. |
 | Switching on (or heat mode) uses | The last heating mode used | Or always High, Low or EcoSmart |
 | Check the heater every | 5 minutes | 1–30 minutes. Live updates arrive between checks. |
@@ -121,6 +136,7 @@ Notes from pywemo's documentation: the password must be for a WPA2 (AES) network
 
 ## Troubleshooting
 
+- **`healthStatus` is offline after the heater was off.** That's expected: a heater that's off turns off its Wi-Fi. Press its power button. It comes back in the mode and setpoint it had.
 - **`healthStatus` is offline.** Check that the heater is plugged in and on Wi-Fi, that its IP address hasn't changed, and that the hub can reach it (see [Before you start](#before-you-start)).
 - **Changes made on the heater take a few minutes to show up.** Live updates aren't arriving. Check that the heater can reach the hub on TCP 39501, and that the device's Device Network Id is the heater's MAC address (12 hex digits). Polling keeps everything correct in the meantime.
 - **The setpoint jumped to 40 °F.** The heater was put into Frost Protect, maybe from its buttons. See [Frost Protect](#frost-protect).

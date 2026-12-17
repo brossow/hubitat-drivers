@@ -4,7 +4,7 @@
   "author": "brossow",
   "version": "0.1.0",
   "dateReleased": "2026-12-17",
-  "releaseNotes": "First version. Local control of Holmes space heaters with built-in Wemo (HRH7404 'HeaterA'), with no cloud: heater mode (Off, Frost Protect, High, Low, EcoSmart), setpoint, room temperature, auto-off timer, live updates and online/offline status.",
+  "releaseNotes": "First version. Local control of Holmes space heaters with built-in Wemo (HRH7404 'HeaterA'), with no cloud: heater mode (Off, Frost Protect, High, Low, EcoSmart), setpoint, room temperature, auto-off timer, live updates and online/offline status. Off keeps the heater reachable (Frost Protect) unless you choose and confirm a real off, because a heater that's really off drops off Wi-Fi until its power button is pressed.",
   "documentationLink": "https://github.com/brossow/hubitat-drivers/tree/main/holmes-wemo-heater",
   "communityLink": "",
   "licenseFile": "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/holmes-wemo-heater/LICENSE",

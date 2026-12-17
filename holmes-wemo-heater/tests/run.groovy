@@ -49,6 +49,7 @@ abstract class HubStub extends Script {
   void asynchttpPost(String h, Map p, Map d = null) { pending << [h, p, d] }
   void sendHubCommand(def a) { hubCommands << a }
   void runIn(Number s, String h, Map o = null) { scheduled[h] = s }
+  void runEvery1Minute(String h) { scheduled[h] = "every minute" }
   void schedule(String cron, String h) { scheduled[h] = cron }
   void unschedule(String h = null) { if (h == null) scheduled.clear() else scheduled.remove(h) }
   Map parseLanMessage(String s) { new groovy.json.JsonSlurper().parseText(s) }
@@ -188,9 +189,46 @@ test("refresh: GetInformation sets the network ID to the MAC and saves device da
 
 // ── Commands ──────────────────────────────────────────────────────────────
 
-test("off: sends Mode 0") {
+test("off: by default goes to Frost Protect, so the heater stays on Wi-Fi") {
   def d = ready(); d.off()
-  [drainSets(d) == [[Mode: 0]], d.logs]
+  [drainSets(d) == [[Mode: 1]], d.logs]
+}
+
+test("off: Really off chosen but not confirmed still goes to Frost Protect") {
+  def d = ready([offAction: "off", offConfirmed: false]); d.off(); List a = drainSets(d)
+  d.setHeaterMode("off"); List b = drainSets(d)
+  [a == [[Mode: 1]] && b == [[Mode: 1]], [a, b]]
+}
+
+test("off: Really off chosen and confirmed sends Mode 0, with a warning") {
+  def d = ready([offAction: "off", offConfirmed: true]); d.off()
+  [drainSets(d) == [[Mode: 0]] && d.logs.any { it.startsWith("warn") && it.contains("power button") }, d.logs]
+}
+
+test("off: Frost Protect reads as switch off and thermostat off by default") {
+  def d = ready(); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [d.attrs.switch == "off" && d.attrs.thermostatMode == "off" && d.attrs.heaterMode == "frostProtect", d.attrs]
+}
+
+test("off: with Really off confirmed, Frost Protect reads as on") {
+  def d = ready([offAction: "off", offConfirmed: true]); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [d.attrs.switch == "on" && d.attrs.thermostatMode == "heat", d.attrs]
+}
+
+test("on: from Frost Protect goes to the heating mode with the old setpoint") {
+  def d = ready(); d.off(); drainSets(d); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  d.on()
+  [drainSets(d) == [[Mode: 2], [SetTemperature: 70]], d.state]
+}
+
+test("preferences: going back to Frost Protect withdraws the confirmation") {
+  def d = ready([offAction: "frostProtect", offConfirmed: true]); d.updated()
+  [d.settingsMap.offConfirmed == "false", d.settingsMap]
+}
+
+test("preferences: Really off without the confirmation warns on save") {
+  def d = ready([offAction: "off", offConfirmed: false]); d.updated()
+  [d.logs.any { it.startsWith("warn") && it.contains("still uses Frost Protect") }, d.logs]
 }
 
 test("on: goes back to the last heating mode") {
@@ -213,7 +251,7 @@ test("setThermostatMode: heat and off work; cool is refused without a request") 
   def d = ready(); d.setThermostatMode("cool")
   boolean none = d.pending.isEmpty() && d.logs.any { it.contains("'cool'") }
   d.setThermostatMode("off")
-  [none && drainSets(d) == [[Mode: 0]], d.logs]
+  [none && drainSets(d) == [[Mode: 1]], d.logs]
 }
 
 test("setHeaterMode: an unknown name is refused") {
@@ -236,13 +274,13 @@ test("setAttributes: the attribute list is escaped once inside the SOAP body") {
 }
 
 test("setAttributes: steps go one at a time, each after the last is answered") {
-  def d = ready(); d.setAutoOffTimer(30); d.off()   // off while the timer step is still out
+  def d = ready(); d.setHeaterMode("low"); d.setHeatingSetpoint(66)   // the setpoint while the mode is still out
   int out = d.pending.count { it[2].action == "SetAttributes" }
-  [out == 1 && drainSets(d) == [[TimeRemaining: 30], [Mode: 0]], [out, d.pending]]
+  [out == 1 && drainSets(d) == [[Mode: 3], [SetTemperature: 66]], [out, d.pending]]
 }
 
 test("setAttributes: a refused step drops the rest and warns") {
-  def d = ready([port: 49153]); d.setAutoOffTimer(30); d.off()
+  def d = ready([port: 49153]); d.setHeaterMode("low"); d.setHeatingSetpoint(66)
   answer(d, 500)
   [d.pending.isEmpty() && d.state.queue == [] && d.logs.any { it.contains("didn't take") }, [d.pending, d.logs]]
 }
@@ -277,29 +315,59 @@ test("frost: a setpoint set during Frost Protect is kept for later, not sent") {
   [none && drainSets(d) == [[Mode: 3], [SetTemperature: 68]], d.state]
 }
 
-// ── Timer ─────────────────────────────────────────────────────────────────
+// ── Timer (runs on the hub; the heater's own timer would end in a real off) ─
 
-test("timer: sets TimeRemaining; turns the heater on first when it's off") {
-  def d = ready(); d.setAutoOffTimer(45); List a = drainSets(d)
-  d.poll(); answerAll(d, [Mode: 0])
-  d.setAutoOffTimer(45); List b = drainSets(d)
-  [a == [[TimeRemaining: 45]] && b == [[Mode: 2], [TimeRemaining: 45]], [a, b]]
+test("timer: runs on the hub and never writes the heater's own timer") {
+  def d = ready(); d.setAutoOffTimer(45)
+  [d.pending.isEmpty() && d.scheduled.timerDone == 2700 && d.scheduled.timerTick == "every minute" && d.attrs.timeRemaining == 45, [d.pending, d.scheduled, d.attrs]]
+}
+
+test("timer: counts down each minute") {
+  def d = ready(); d.setAutoOffTimer(45)
+  d.advance(10 * 60000L); d.timerTick()
+  [d.attrs.timeRemaining == 35, d.attrs.timeRemaining]
+}
+
+test("timer: when it ends, it does what Off does (Frost Protect by default)") {
+  def d = ready(); d.setAutoOffTimer(1); d.advance(60000L); d.timerDone()
+  [drainSets(d) == [[Mode: 1]] && d.attrs.timeRemaining == 0 && d.state.timerEndsAt == null && !d.scheduled.timerTick, [d.state, d.scheduled]]
+}
+
+test("timer: turns the heater on first when it's off or in Frost Protect") {
+  def d = ready(); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  d.setAutoOffTimer(30)
+  [drainSets(d) == [[Mode: 2], [SetTemperature: 70]], d.state]
 }
 
 test("timer: out-of-range minutes are refused") {
   def d = ready(); d.setAutoOffTimer(0); d.setAutoOffTimer(2000)
-  [d.pending.isEmpty() && d.logs.count { it.startsWith("warn") } == 2, d.logs]
+  [d.pending.isEmpty() && !d.state.timerEndsAt && d.logs.count { it.startsWith("warn") } == 2, d.logs]
 }
 
-test("timer: cancel switches off and back to the same mode and setpoint") {
-  def d = ready(); d.poll(); answerAll(d, [Mode: 3, SetTemperature: "68.0", TimeRemaining: 20])
+test("timer: cancel stops it without touching the heater") {
+  def d = ready(); d.setAutoOffTimer(30); d.cancelAutoOffTimer()
+  [d.pending.isEmpty() && d.state.timerEndsAt == null && d.attrs.timeRemaining == 0 && !d.scheduled.timerDone, [d.state, d.scheduled]]
+}
+
+test("timer: a timer set on the heater itself is shown, warned about once, and not cancelled remotely") {
+  def d = ready()
+  d.poll(); answerAll(d, [TimeRemaining: 20]); d.poll(); answerAll(d, [TimeRemaining: 19])
+  int warns = d.logs.count { it.startsWith("warn") && it.contains("set on the heater itself") }
+  int shown = d.attrs.timeRemaining
   d.cancelAutoOffTimer()
-  [drainSets(d) == [[Mode: 0], [Mode: 3], [SetTemperature: 68]], d.logs]
+  [warns == 1 && shown == 19 && d.pending.isEmpty() && d.logs.any { it.contains("cancel it with the heater's own buttons") }, d.logs]
 }
 
-test("timer: cancel with no timer running does nothing") {
-  def d = ready(); d.cancelAutoOffTimer()
-  [d.pending.isEmpty(), d.pending]
+test("timer: timeRemaining shows whichever ends first") {
+  def d = ready(); d.setAutoOffTimer(30); d.poll(); answerAll(d, [TimeRemaining: 12])
+  [d.attrs.timeRemaining == 12, d.attrs.timeRemaining]
+}
+
+test("timer: survives Save Preferences, and one that ended meanwhile finishes") {
+  def d = ready(); d.setAutoOffTimer(30); d.advance(10 * 60000L); d.updated(); d.pending.clear()
+  def again = d.scheduled.timerDone
+  d.advance(30 * 60000L); d.initialize()
+  [again == 1200 && d.pending.any { it[2].step == [Mode: 1] } && d.state.timerEndsAt == null, [again, d.pending*.get(2)]]
 }
 
 // ── Health and ports ──────────────────────────────────────────────────────
@@ -310,6 +378,12 @@ test("health: one failed poll stays online; two go offline") {
   def after1 = d.attrs.healthStatus
   d.poll(); answer(d, 408); d.pending.clear()
   [after1 == "online" && d.attrs.healthStatus == "offline", [after1, d.attrs.healthStatus]]
+}
+
+test("health: offline after last being seen off says the power button is needed") {
+  def d = ready([port: 49153, offAction: "off", offConfirmed: true]); d.poll(); answerAll(d, [Mode: 0])
+  2.times { d.poll(); answer(d, 408); d.pending.clear() }
+  [d.attrs.healthStatus == "offline" && d.logs.any { it.contains("press its power button") }, d.logs]
 }
 
 test("health: back online after a good answer, and live updates are asked for again") {

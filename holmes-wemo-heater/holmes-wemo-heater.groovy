@@ -17,9 +17,16 @@
  *   - Temperature (room), SetTemperature (40–85 °F, whole degrees), TimeRemaining (minutes)
  *   - TempUnit 1 = °F, 0 = °C
  *   - Frost Protect forces the setpoint to 40 °F and leaves it there afterwards
- *   - Writing TimeRemaining starts the auto-off timer; writing 0 doesn't cancel it, but
- *     switching the heater off does
+ *   - Writing TimeRemaining starts the heater's own auto-off timer; writing 0 doesn't
+ *     cancel it, but switching the heater off does
  *   - GENA events (SUBSCRIBE to /upnp/event/deviceevent1) push changes to the hub
+ *
+ * The catch: when the heater turns off (Mode 0, its own timer running out, or its power
+ * button), its Wi-Fi goes off too, within about a minute. Nothing on the network can turn
+ * it back on; only its power button can. So by default this driver's Off is Frost Protect,
+ * which keeps the heater reachable. Really off has to be chosen, and confirmed, in
+ * Preferences. The driver's auto-off timer runs on the hub and ends in that same Off;
+ * it never uses the heater's own timer.
  */
 
 import groovy.transform.Field
@@ -32,7 +39,7 @@ import groovy.json.JsonOutput
 @Field static final int    MIN_F = 40
 @Field static final int    MAX_F = 85
 @Field static final int    FROST_F = 40          // Frost Protect's fixed setpoint
-@Field static final int    MAX_TIMER_MIN = 1440  // the heater takes more; a day is plenty
+@Field static final int    MAX_TIMER_MIN = 1440  // a day
 @Field static final int    TIMEOUT_S = 5
 @Field static final int    SUB_SECS = 1800       // event subscription length we ask for
 @Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
@@ -47,27 +54,37 @@ metadata {
     ) {
         capability "Actuator"
         capability "Sensor"
-        capability "Switch"                  // on = the heating mode chosen in Preferences; off = Off
+        capability "Switch"                  // on = the heating mode chosen in Preferences; off = what Off does (Preferences)
         capability "TemperatureMeasurement"  // room temperature, from the heater's own sensor
         capability "Thermostat"              // modes off and heat; heatingSetpoint is the heater's setpoint
         capability "Refresh"
         capability "Initialize"
 
         attribute "heaterMode",    "enum", ["off", "frostProtect", "high", "low", "ecoSmart"]
-        attribute "timeRemaining", "number"   // auto-off timer, minutes; 0 = no timer
+        attribute "timeRemaining", "number"   // minutes until an auto-off timer ends (the driver's or the heater's own); 0 = none
         attribute "healthStatus",  "enum", ["online", "offline"]
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
         attribute "driverVersion", "string"
 
         command "setHeaterMode", [[name: "mode*", type: "ENUM", constraints: ["off", "frostProtect", "high", "low", "ecoSmart"],
                                    description: "Frost Protect holds the room at 40 °F; EcoSmart lets the heater choose High or Low"]]
-        command "setAutoOffTimer", [[name: "minutes*", type: "NUMBER", description: "Turn off after this many minutes (1–1440). Turns the heater on if it's off."]]
+        command "setAutoOffTimer", [[name: "minutes*", type: "NUMBER", description: "After this many minutes (1–1440), do what Off does (see Preferences). Turns the heater on if it's off."]]
         command "cancelAutoOffTimer"
     }
 
     preferences {
         input "ipAddress", "text", title: "Heater IP address", description: "Give the heater a fixed address (DHCP reservation) in your router", required: true
         input "port", "number", title: "Port (leave blank to find it)", description: "Usually 49153; the heater can move between 49152 and 49155", required: false
+        input "offAction", "enum", title: "What Off does",
+              description: "A heater that's really off also turns off its Wi-Fi. Then nothing can turn it back on except its power button.",
+              options: ["frostProtect": "Frost Protect: stays on Wi-Fi and keeps the room above 40 °F (recommended)",
+                        "off": "Really off: the heater drops off Wi-Fi until someone presses its power button"],
+              defaultValue: "frostProtect"
+        if (settings?.offAction == "off") {
+            input "offConfirmed", "bool", defaultValue: false,
+                  title: "<b>I understand:</b> anything in Hubitat that turns this heater off (a rule, a dashboard, voice control, the timer) " +
+                         "will leave it unreachable until someone presses its power button. Until this is on, Off still uses Frost Protect."
+        }
         input "onMode", "enum", title: "Switching on (or heat mode) uses",
               options: ["last": "The last heating mode used", "high": "High", "low": "Low", "ecoSmart": "EcoSmart"], defaultValue: "last"
         input "pollMinutes", "enum", title: "Check the heater every",
@@ -89,6 +106,14 @@ def updated() {
     unschedule()
     if (logEnable) runIn(1800, "logsOff")
     if (!useEventsOn()) unsubscribe()
+    if (settings.offAction != "off" && settings.offConfirmed) {
+        // Going back to Frost Protect withdraws the confirmation; choosing Really off again asks again
+        device.updateSetting("offConfirmed", [value: "false", type: "bool"])
+    } else if (settings.offAction == "off" && !settings.offConfirmed) {
+        log.warn "${device.displayName}: Off still uses Frost Protect. To have Off really turn the heater off, tick the confirmation under \"What Off does\" and save again."
+    } else if (reallyOff()) {
+        log.warn "${device.displayName}: Off now turns the heater fully off. It will drop off Wi-Fi each time, until someone presses its power button."
+    }
     initialize()
 }
 
@@ -110,6 +135,7 @@ def initialize() {
     int sec = new Random().nextInt(60)
     schedule(every == 1 ? "${sec} * * ? * *" : "${sec} */${every} * ? * *", "poll")
     refresh()
+    resumeTimer()
     if (useEventsOn()) {
         state.remove("sid")
         runIn(5, "subscribe")
@@ -168,6 +194,13 @@ def setHeaterMode(mode) {
         log.warn "${device.displayName}: unknown heater mode '${mode}' (off, frostProtect, high, low, ecoSmart)"
         return
     }
+    if (m == "off" && !reallyOff()) {
+        logInfo "Off uses Frost Protect, so the heater stays reachable (see \"What Off does\" in Preferences)"
+        m = "frostProtect"
+        code = modeCode(m)
+    } else if (m == "off") {
+        log.warn "${device.displayName}: turning the heater fully off. It will drop off Wi-Fi until someone presses its power button."
+    }
     logDebug "setHeaterMode ${m}"
     List steps = [[Mode: code]]
     // Leaving Frost Protect leaves the setpoint at 40 °F; put back the one in use before
@@ -190,32 +223,76 @@ def setHeatingSetpoint(temp) {
     queueSet([[SetTemperature: clamped]])
 }
 
+// The auto-off timer runs on the hub, not in the heater: when the heater's own timer runs
+// out, the heater turns fully off and its Wi-Fi with it. This one ends in Off as chosen
+// in Preferences (Frost Protect unless Really off is confirmed).
 def setAutoOffTimer(minutes) {
     int m = (minutes ?: 0) as int
     if (m < 1 || m > MAX_TIMER_MIN) {
         log.warn "${device.displayName}: the timer takes 1–${MAX_TIMER_MIN} minutes"
         return
     }
-    List steps = []
-    if (currentHeaterMode() in [null, "off"]) steps << [Mode: modeCode(onModeName())]
-    steps << [TimeRemaining: m]
-    queueSet(steps)
+    if (currentHeaterMode() == null || currentHeaterMode() in offModes()) on()
+    state.timerEndsAt = now() + m * 60000L
+    runIn(m * 60, "timerDone")
+    runEvery1Minute("timerTick")
+    logInfo "auto-off timer set: ${reallyOff() ? 'off' : 'Frost Protect'} in ${m} min"
+    showTimeRemaining()
 }
 
-// The heater ignores TimeRemaining = 0. Switching it off clears the timer, so: off, then
-// straight back to the same mode and setpoint.
 def cancelAutoOffTimer() {
-    String mode = currentHeaterMode()
-    if (!((device.currentValue("timeRemaining") ?: 0) as int)) {
-        logDebug "no timer running"
-        return
+    if (state.timerEndsAt) {
+        stopTimer()
+        logInfo "auto-off timer cancelled"
+        showTimeRemaining()
     }
-    List steps = [[Mode: 0]]
-    if (mode && mode != "off") {
-        steps << [Mode: modeCode(mode)]
-        if (mode != "frostProtect" && state.lastSetF) steps << [SetTemperature: state.lastSetF]
+    int theirs = (state.heaterTimer ?: 0) as int
+    if (theirs > 0) {
+        log.warn "${device.displayName}: a timer set on the heater itself has ${theirs} min left. The heater can't cancel it remotely " +
+                 "without switching off, which would take it off Wi-Fi, so cancel it with the heater's own buttons."
     }
-    queueSet(steps)
+}
+
+def timerTick() {
+    if (!state.timerEndsAt) { unschedule("timerTick"); return }
+    if (now() >= (state.timerEndsAt as long)) { timerDone(); return }
+    showTimeRemaining()
+}
+
+def timerDone() {
+    if (!state.timerEndsAt) return
+    stopTimer()
+    logInfo "auto-off timer finished"
+    off()
+    showTimeRemaining()
+}
+
+private void stopTimer() {
+    state.remove("timerEndsAt")
+    unschedule("timerDone")
+    unschedule("timerTick")
+}
+
+// After Save Preferences or a hub restart (which clear or may miss the schedule)
+private void resumeTimer() {
+    if (!state.timerEndsAt) return
+    long left = (state.timerEndsAt as long) - now()
+    if (left <= 0) { timerDone(); return }
+    runIn(Math.max(1L, (left / 1000L) as long), "timerDone")
+    runEvery1Minute("timerTick")
+}
+
+private int driverTimerMinutes() {
+    if (!state.timerEndsAt) return 0
+    long left = (state.timerEndsAt as long) - now()
+    left > 0 ? ((left + 59999L).intdiv(60000L) as int) : 0
+}
+
+// The sooner of the driver's timer and one set on the heater itself
+private void showTimeRemaining() {
+    List running = [driverTimerMinutes(), (state.heaterTimer ?: 0) as int].findAll { it > 0 }
+    int left = running ? running.min() : 0
+    sendIfChanged("timeRemaining", left, left ? "turns off in ${left} min" : "no auto-off timer", "min")
 }
 
 private void notSupported(String what) {
@@ -307,7 +384,12 @@ private void failed(Map data, String why) {
         logDebug "trying port ${state.port} next"
     }
     if (n >= OFFLINE_AFTER && device.currentValue("healthStatus") != "offline") {
-        log.warn "${device.displayName}: the heater isn't answering at ${ip()} (${why})"
+        if (currentHeaterMode() == "off") {
+            log.warn "${device.displayName}: the heater isn't answering. It was last seen off, and a heater that's off turns off its Wi-Fi: " +
+                     "someone needs to press its power button."
+        } else {
+            log.warn "${device.displayName}: the heater isn't answering at ${ip()} (${why})"
+        }
         sendIfChanged("healthStatus", "offline")
     }
 }
@@ -406,8 +488,10 @@ void applyAttributes(Map a) {
     String mode = a.Mode?.isInteger() ? MODE_NAMES[a.Mode as int] : null
     if (mode) {
         sendIfChanged("heaterMode", mode, "heater mode is ${mode}")
-        sendIfChanged("thermostatMode", mode == "off" ? "off" : "heat")
-        sendIfChanged("switch", mode == "off" ? "off" : "on", "switched ${mode == 'off' ? 'off' : 'on'}")
+        // With Off set to Frost Protect, Frost Protect is what "off" looks like
+        boolean isOff = mode in offModes()
+        sendIfChanged("thermostatMode", isOff ? "off" : "heat")
+        sendIfChanged("switch", isOff ? "off" : "on", "switched ${isOff ? 'off' : 'on'}")
         if (mode in HEAT_MODES) state.lastHeatMode = mode
     }
     BigDecimal temp = number(a.Temperature)
@@ -418,14 +502,18 @@ void applyAttributes(Map a) {
         sendIfChanged("heatingSetpoint", shown, "heating setpoint is ${fmtDevice(set)}", scaleUnit())
         sendIfChanged("thermostatSetpoint", shown, null, scaleUnit())
         int setF = deviceToF(set).setScale(0, BigDecimal.ROUND_HALF_UP) as int
-        state.lastSetF = setF
         // Remember the setpoint the heater was really heating to, not Frost Protect's 40
         String m = mode ?: prevMode
         if (m in HEAT_MODES && !(prevMode == "frostProtect" && setF == FROST_F)) state.comfortF = setF
     }
     if (a.TimeRemaining?.isInteger()) {
-        int left = a.TimeRemaining as int
-        sendIfChanged("timeRemaining", left, left ? "turns off in ${left} min" : "no auto-off timer", "min")
+        int theirs = a.TimeRemaining as int
+        if (theirs > 0 && !((state.heaterTimer ?: 0) as int)) {
+            log.warn "${device.displayName}: a timer was set on the heater itself (${theirs} min). When it runs out the heater turns fully off " +
+                     "and drops off Wi-Fi until someone presses its power button. Cancel it at the heater, or use this driver's timer instead."
+        }
+        state.heaterTimer = theirs
+        showTimeRemaining()
     }
     updateOperatingState(mode ?: prevMode, temp, set)
 }
@@ -491,6 +579,11 @@ private static BigDecimal number(def v) {
 }
 
 private String currentHeaterMode() { device.currentValue("heaterMode")?.toString() }
+
+private boolean reallyOff() { settings.offAction == "off" && settings.offConfirmed == true }
+
+// The modes that count as off for switch and thermostatMode
+private List offModes() { reallyOff() ? ["off"] : ["off", "frostProtect"] }
 
 private Integer modeCode(String name) { MODE_NAMES.find { k, v -> v == name }?.key }
 

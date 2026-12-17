@@ -22,11 +22,11 @@
  *   - GENA events (SUBSCRIBE to /upnp/event/deviceevent1) push changes to the hub
  *
  * The catch: when the heater turns off (Mode 0, its own timer running out, or its power
- * button), it seems to run a cool-down of about a minute, then shuts down Wi-Fi and all. Nothing on the network can turn
- * it back on; only its power button can. So by default this driver's Off is Frost Protect,
- * which keeps the heater reachable. Really off has to be chosen, and confirmed, in
- * Preferences. The driver's auto-off timer runs on the hub and ends in that same Off;
- * it never uses the heater's own timer.
+ * button), it seems to run a cool-down of about a minute, then shuts down, Wi-Fi and all.
+ * Nothing on the network can turn it back on; only its power button can. So by default
+ * this driver's Off is Frost Protect, which keeps the heater reachable. Really off has
+ * to be chosen, and confirmed, in Preferences. The driver's auto-off timer runs on the
+ * hub and ends in that same Off; it never uses the heater's own timer.
  */
 
 import groovy.transform.Field

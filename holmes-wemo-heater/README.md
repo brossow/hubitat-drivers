@@ -8,7 +8,7 @@ Holmes and Wemo are trademarks of their owners. This driver isn't made or endors
 
 ## Read this first: Off means off-line
 
-**When one of these heaters turns off, its Wi-Fi turns off too**, about a minute later. After that nothing on the network can reach it, and only the power button on the heater turns it back on. That happens however it's switched off: from its own buttons, when its own timer runs out, or by a remote command.
+**When one of these heaters turns off, its Wi-Fi turns off too.** It seems to run a cool-down of about a minute first, and it still answers on the network during that time. Then it shuts down completely, Wi-Fi included. After that nothing on the network can reach it, and only the power button on the heater turns it back on. That happens however it's switched off: from its own buttons, when its own timer runs out, or by a remote command.
 
 So this driver doesn't turn the heater fully off unless you've told it to, and nothing on the device's Commands tab can do it by default:
 

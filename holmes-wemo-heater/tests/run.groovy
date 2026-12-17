@@ -50,7 +50,11 @@ abstract class HubStub extends Script {
   void sendHubCommand(def a) { hubCommands << a }
   void runIn(Number s, String h, Map o = null) { scheduled[h] = s }
   void runEvery1Minute(String h) { scheduled[h] = "every minute" }
-  void schedule(String cron, String h) { scheduled[h] = cron }
+  void runEvery5Minutes(String h) { scheduled[h] = "every 5 minutes" }
+  void runEvery10Minutes(String h) { scheduled[h] = "every 10 minutes" }
+  void runEvery15Minutes(String h) { scheduled[h] = "every 15 minutes" }
+  void runEvery30Minutes(String h) { scheduled[h] = "every 30 minutes" }
+  void schedule(String cron, String h) { throw new IllegalStateException("schedule() clashes with setSchedule on the hub") }
   void unschedule(String h = null) { if (h == null) scheduled.clear() else scheduled.remove(h) }
   Map parseLanMessage(String s) { new groovy.json.JsonSlurper().parseText(s) }
   void setup() {
@@ -659,7 +663,7 @@ test("initialize: no IP address means offline and no requests") {
 
 test("initialize: polls on the chosen interval and advertises off/heat") {
   def d = fresh([pollMinutes: "10"]); d.initialize()
-  [d.scheduled.poll ==~ /\d+ \*\/10 \* \? \* \*/ && d.attrs.supportedThermostatModes == '["off","heat"]', [d.scheduled, d.attrs]]
+  [d.scheduled.pollTick == "every 10 minutes" && d.attrs.supportedThermostatModes == '["off","heat"]', [d.scheduled, d.attrs]]
 }
 
 // ── Live updates ──────────────────────────────────────────────────────────

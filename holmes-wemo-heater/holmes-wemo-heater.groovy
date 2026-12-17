@@ -159,9 +159,16 @@ def initialize() {
     }
     if (settings.port) state.port = settings.port as int
     else if (!(state.port in PORTS)) state.port = PORTS[0]
-    int every = (settings.pollMinutes ?: "5") as int
-    int sec = new Random().nextInt(60)
-    schedule(every == 1 ? "${sec} * * ? * *" : "${sec} */${every} * ? * *", "poll")
+    // runEveryNMinutes, not schedule(): the Thermostat capability's setSchedule makes
+    // `schedule` a write-only property in this script. Its own handler, so a runIn(…, "poll")
+    // refresh can't overwrite the periodic job.
+    switch ((settings.pollMinutes ?: "5") as String) {
+        case "1":  runEvery1Minute("pollTick"); break
+        case "10": runEvery10Minutes("pollTick"); break
+        case "15": runEvery15Minutes("pollTick"); break
+        case "30": runEvery30Minutes("pollTick"); break
+        default:   runEvery5Minutes("pollTick")
+    }
     refresh()
     resumeTimer()
     if (useEventsOn()) {
@@ -169,6 +176,8 @@ def initialize() {
         runIn(5, "subscribe")
     }
 }
+
+def pollTick() { poll() }
 
 def uninstalled() {
     unschedule()

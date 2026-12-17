@@ -59,7 +59,7 @@ When you save the IP address, the driver changes the device's **Device Network I
 | `switch` | on, off | Off when the heater is off, and also in Frost Protect unless Off is set to *Really off* |
 | `thermostatMode` | off, heat | Same as `switch`: off or heat |
 | `heatingSetpoint`, `thermostatSetpoint` | number | Whole degrees |
-| `temperature` | number | Room temperature from the heater's own sensor |
+| `temperature` | number | Room temperature from the heater's own sensor, in whole degrees. While the heater holds a setpoint the reading flips across a degree every minute or two, so a 1 °F change is shown once it has held for 5 minutes; a change of 2 °F or more is shown at once. `thermostatOperatingState` and overheat protection use every reading. |
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
 | `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |

@@ -50,6 +50,8 @@ import groovy.json.JsonOutput
 @Field static final java.util.concurrent.ConcurrentHashMap HEALTH = new java.util.concurrent.ConcurrentHashMap()
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
 @Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
+@Field static final int    TEMP_SETTLE_S = 300   // a 1 °F change in room temperature is reported once it has held this long
+@Field static final int    TEMP_JUMP_F = 2       // a change this big is reported at once
 // Overheat protection: see evaluateOverheat()
 @Field static final int    DEFAULT_LIMIT_F = 87  // leaves the heater's own 85 °F maximum setpoint alone
 @Field static final int    HEADROOM_F = 2        // the setpoint stays this far below the room limit
@@ -625,7 +627,7 @@ boolean applyAttributes(Map a, String source = "poll") {
         if (mode in HEAT_MODES && prevMode == "frostProtect") resetOverheat("heating was turned back on")
     }
     BigDecimal temp = number(a.Temperature)
-    if (temp != null) sendIfChanged("temperature", inHubScale(temp, 1), "temperature is ${fmtDevice(temp)}", scaleUnit())
+    if (temp != null) reportTemperature(temp)
     BigDecimal set = number(a.SetTemperature)
     if (set != null) {
         def shown = inHubScale(set, 0)
@@ -652,6 +654,40 @@ boolean applyAttributes(Map a, String source = "poll") {
     enforceSetpointCap(nowMode, readSetF, a.RunMode?.toString() == "1")
     if (temp != null) evaluateOverheat(deviceToF(temp), nowMode, readSetF)
     return frostAfterRestart
+}
+
+// The heater reads the room in whole degrees, so while it holds a setpoint the reading
+// flips back and forth across a degree every minute or two. The temperature attribute
+// gets a 1 °F change only once it has held for TEMP_SETTLE_S; a bigger change goes
+// through at once. Operating state and overheat protection use every raw reading.
+private void reportTemperature(BigDecimal temp) {
+    state.rawTemp = temp
+    def shown = state.shownTemp != null ? state.shownTemp as BigDecimal : null
+    if (shown == null || (deviceToF(temp) - deviceToF(shown)).abs() >= TEMP_JUMP_F) { showTemperature(temp); return }
+    if (temp == shown) {
+        // Back where it was: the change didn't stick
+        if (state.tempPending != null) { state.remove("tempPending"); state.remove("tempPendingAt"); unschedule("settleTemperature") }
+        return
+    }
+    if (state.tempPending == null || (state.tempPending as BigDecimal) != temp) {
+        state.tempPending = temp
+        state.tempPendingAt = now()
+        runIn(TEMP_SETTLE_S, "settleTemperature")
+    } else if (now() - ((state.tempPendingAt ?: now()) as long) >= TEMP_SETTLE_S * 1000L) {
+        showTemperature(temp)   // held long enough (the timer may have been lost to a save or restart)
+    }
+}
+
+def settleTemperature() {
+    if (state.tempPending != null) showTemperature(state.tempPending as BigDecimal)
+}
+
+private void showTemperature(BigDecimal temp) {
+    state.shownTemp = temp
+    state.remove("tempPending")
+    state.remove("tempPendingAt")
+    unschedule("settleTemperature")
+    sendIfChanged("temperature", inHubScale(temp, 1), "temperature is ${fmtDevice(temp)}", scaleUnit())
 }
 
 // The heater usually comes back from a power cut or restart in the mode it was in, but
@@ -820,7 +856,8 @@ private void catchUp(boolean frostAfterRestart) {
 // doesn't report whether its element is running, so this follows its thermostat's logic.
 // Readings from this update are used directly; the rest come from the device.
 private void updateOperatingState(String mode, BigDecimal temp, BigDecimal set) {
-    def t = temp != null ? inHubScale(temp, 1) : device.currentValue("temperature")
+    BigDecimal raw = temp != null ? temp : (state.rawTemp != null ? state.rawTemp as BigDecimal : null)
+    def t = raw != null ? inHubScale(raw, 1) : device.currentValue("temperature")
     def s = set != null ? inHubScale(set, 0) : device.currentValue("heatingSetpoint")
     boolean heating = mode && mode != "off" && t != null && s != null && (t as BigDecimal) < (s as BigDecimal)
     sendIfChanged("thermostatOperatingState", heating ? "heating" : "idle")

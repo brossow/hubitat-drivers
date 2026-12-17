@@ -743,6 +743,53 @@ test("events: a real basicevent push (value with prevalue and ts) updates the se
   [d.attrs.heatingSetpoint == 64 && d.pending.isEmpty(), d.attrs]
 }
 
+// Room temperature from a push, the way the heater sends it
+def pushTemp = { d, String t ->
+  d.parse(JsonOutput.toJson([body: '<e:propertyset><e:property><attributeList>' +
+          esc("<attribute><name>Temperature</name><value>${t}</value></attribute>") + '</attributeList></e:property></e:propertyset>']))
+}
+
+test("temperature: flipping across a degree isn't reported") {
+  def d = ready()   // shows 63.0
+  ["64.0", "63.0", "64.0", "63.0"].each { d.advance(60000L); pushTemp(d, it) }
+  [named(d, "temperature").isEmpty() && d.attrs.temperature == 63.0 && d.state.tempPending == null && !d.scheduled.settleTemperature, [named(d, "temperature"), d.state, d.scheduled]]
+}
+
+test("temperature: a 1 °F change is reported once it has held for 5 minutes") {
+  def d = ready()
+  pushTemp(d, "64.0")
+  boolean waiting = named(d, "temperature").isEmpty() && d.scheduled.settleTemperature == 300
+  d.advance(300000L); d.settleTemperature()
+  [waiting && named(d, "temperature") == [64.0] && !d.scheduled.settleTemperature, [waiting, named(d, "temperature"), d.scheduled]]
+}
+
+test("temperature: a held change is reported on the next reading if the settle timer was lost") {
+  def d = ready()
+  pushTemp(d, "64.0"); d.scheduled.clear()
+  d.advance(301000L); pushTemp(d, "64.0")
+  [named(d, "temperature") == [64.0], named(d, "temperature")]
+}
+
+test("temperature: a change of 2 °F or more is reported at once") {
+  def d = ready()
+  pushTemp(d, "65.0")
+  [named(d, "temperature") == [65.0], named(d, "temperature")]
+}
+
+test("temperature: operating state follows the raw reading, not the one shown") {
+  def d = ready([:], [SetTemperature: "64.0"])   // room 63, setpoint 64: heating
+  boolean before = d.attrs.thermostatOperatingState == "heating"
+  pushTemp(d, "64.0")                            // not shown yet, but the heater's thermostat sees it
+  [before && d.attrs.temperature == 63.0 && d.attrs.thermostatOperatingState == "idle", d.attrs]
+}
+
+test("temperature: overheat protection acts on the raw reading at once") {
+  def d = ready([maxRoomTemp: 63], [SetTemperature: "60.0"])   // room 63, at the limit
+  d.pending.clear()
+  pushTemp(d, "64.0")   // a 1 °F rise: not shown yet, but over the limit
+  [d.attrs.temperature == 63.0 && d.attrs.overheatProtection == "setpointLowered", [d.attrs, d.state]]
+}
+
 test("events: a push without attributes asks for the full state") {
   def d = ready()
   d.parse(JsonOutput.toJson([body: '<e:propertyset><e:property><BinaryState>0</BinaryState></e:property></e:propertyset>']))

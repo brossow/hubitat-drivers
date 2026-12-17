@@ -19,7 +19,8 @@
  *   - Frost Protect forces the setpoint to 40 °F and leaves it there afterwards
  *   - Writing TimeRemaining starts the heater's own auto-off timer; writing 0 doesn't
  *     cancel it, but switching the heater off does
- *   - GENA events (SUBSCRIBE to /upnp/event/deviceevent1) push changes to the hub
+ *   - GENA events push changes to the hub. They come from /upnp/event/basicevent1 as an
+ *     attributeList; deviceevent1 accepts a subscription but never sends a change
  *
  * The catch: when the heater turns off (Mode 0, its own timer running out, or its power
  * button), it seems to run a cool-down of about a minute, then shuts down, Wi-Fi and all.
@@ -42,6 +43,7 @@ import groovy.json.JsonOutput
 @Field static final int    MAX_TIMER_MIN = 1440  // a day
 @Field static final int    TIMEOUT_S = 5
 @Field static final int    SUB_SECS = 1800       // event subscription length we ask for
+@Field static final String EVENT_PATH = "/upnp/event/basicevent1"   // where changes are sent from
 @Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
 @Field static final int    STEP_GAP_MS = 1000    // between SetAttributes steps: the heater drops one sent right after another
 // Health per device, shared by the replies that arrive together, so "back online" is logged once
@@ -143,6 +145,11 @@ def updated() {
         log.warn "${device.displayName}: Off still uses Frost Protect. To have Off really turn the heater off, tick the confirmation under \"What Off does\" and save again."
     } else if (reallyOff()) {
         log.warn "${device.displayName}: Off now turns the heater fully off. It will drop off Wi-Fi each time, until someone presses its power button."
+    }
+    // Saving starts fresh: commands still waiting from an earlier outage are dropped, not sent now
+    if (state.missed) {
+        log.info "${device.displayName}: dropped commands the heater missed earlier (${state.missed})"
+        state.remove("missed")
     }
     initialize()
 }
@@ -541,7 +548,7 @@ def subscribe() {
         headers.NT = "upnp:event"
     }
     logDebug "${state.sid ? 'renewing' : 'requesting'} live updates"
-    sendHubCommand(new hubitat.device.HubAction([method: "SUBSCRIBE", path: "/upnp/event/deviceevent1", headers: headers],
+    sendHubCommand(new hubitat.device.HubAction([method: "SUBSCRIBE", path: EVENT_PATH, headers: headers],
                                                 device.deviceNetworkId, [callback: "subscribeResponse"]))
     runIn(SUB_SECS - 300, "subscribe")
 }
@@ -572,7 +579,7 @@ def subscribeResponse(resp) {
 
 private void unsubscribe() {
     if (!state.sid || !ip()) { state.remove("sid"); return }
-    sendHubCommand(new hubitat.device.HubAction([method: "UNSUBSCRIBE", path: "/upnp/event/deviceevent1",
+    sendHubCommand(new hubitat.device.HubAction([method: "UNSUBSCRIBE", path: EVENT_PATH,
                                                  headers: [HOST: "${ip()}:${state.port ?: PORTS[0]}", SID: state.sid]],
                                                 device.deviceNetworkId))
     state.remove("sid")
@@ -584,6 +591,7 @@ def parse(String description) {
     Map msg = parseLanMessage(description)
     String body = msg?.body
     if (!body) return
+    logDebug "event body: ${body.length() > 600 ? body.take(600) + '…' : body}"
     Map attrs = attributesFrom(body)
     if (attrs) {
         logDebug "event ${attrs}"

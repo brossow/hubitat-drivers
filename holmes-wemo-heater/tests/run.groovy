@@ -412,6 +412,13 @@ test("catch-up: a heat command missed while unreachable is applied when it's bac
   [drainSets(d) == [[Mode: 2], [SetTemperature: 70]] && !d.state.missed, [d.state.missed, d.logs]]
 }
 
+test("catch-up: Save Preferences drops commands missed earlier instead of sending them") {
+  def d = ready(); d.setAutoOffTimer(1); outage(d); d.advance(60000L); d.timerDone(); failSet(d)
+  boolean had = d.state.missed as boolean
+  d.updated(); def sent = drainSets(d)
+  [had && sent == [] && !d.state.missed && d.logs.any { it.contains("dropped commands") }, [had, sent, d.state.missed, d.logs]]
+}
+
 test("catch-up: a timer that ended while unreachable still gets its Off") {
   def d = ready(); d.setAutoOffTimer(1); outage(d); d.advance(60000L); d.timerDone(); failSet(d)
   d.poll(); answer(d, 200, heaterState())
@@ -727,6 +734,15 @@ test("events: a pushed attribute list updates the device") {
   [d.attrs.heaterMode == "low" && d.attrs.temperature == 65.0 && d.pending.isEmpty(), d.attrs]
 }
 
+test("events: a real basicevent push (value with prevalue and ts) updates the setpoint") {
+  def d = ready()
+  String body = '<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">\n<e:property>\n<attributeList>' +
+                esc("<attribute><name>SetTemperature</name><value>64.0</value><prevalue>65.0</prevalue><ts>1797533967</ts></attribute>") +
+                '</attributeList>\n</e:property>\n</e:propertyset>\n'
+  d.parse(JsonOutput.toJson([body: body, headers: [SID: "uuid:x"]]))
+  [d.attrs.heatingSetpoint == 64 && d.pending.isEmpty(), d.attrs]
+}
+
 test("events: a push without attributes asks for the full state") {
   def d = ready()
   d.parse(JsonOutput.toJson([body: '<e:propertyset><e:property><BinaryState>0</BinaryState></e:property></e:propertyset>']))
@@ -739,7 +755,7 @@ test("subscribe: first time sends CALLBACK to the hub; later ones renew by SID")
   d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 200, headers: [sid: "uuid:abc"]])))
   d.subscribe()
   Map second = d.hubCommands[1].params
-  [first.method == "SUBSCRIBE" && first.headers.CALLBACK == "<http://192.0.2.2:39501/>" && first.headers.NT == "upnp:event" &&
+  [first.method == "SUBSCRIBE" && first.path == "/upnp/event/basicevent1" && first.headers.CALLBACK == "<http://192.0.2.2:39501/>" && first.headers.NT == "upnp:event" &&
    second.headers.SID == "uuid:abc" && !second.headers.CALLBACK && d.scheduled.subscribe == 1500, [first, second]]
 }
 

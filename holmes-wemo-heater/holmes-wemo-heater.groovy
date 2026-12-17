@@ -1,0 +1,537 @@
+/**
+ * Holmes Wemo Heater — Hubitat driver
+ *
+ * Copyright 2026 brossow
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Local control of Holmes space heaters with built-in Wemo (the HRH7404 and others that
+ * call themselves "HeaterA"), over the heater's own UPnP interface on your network. No
+ * Belkin or Wemo cloud is involved: Belkin ended Wemo support in January 2026, but the
+ * heater still answers on the LAN.
+ *
+ * How the heater talks (all of it read from the heater itself: setup.xml, its service
+ * descriptions and GetAttributeList, then confirmed against a real HRH7404):
+ *   - SOAP on port 49153 (sometimes 49152–49155), service urn:Belkin:service:deviceevent:1
+ *   - GetAttributes / SetAttributes carry an XML-escaped list of <attribute><name/><value/>
+ *   - Mode 0 Off · 1 FrostProtect · 2 High · 3 Low · 4 EcoSmart
+ *   - Temperature (room), SetTemperature (40–85 °F, whole degrees), TimeRemaining (minutes)
+ *   - TempUnit 1 = °F, 0 = °C
+ *   - Frost Protect forces the setpoint to 40 °F and leaves it there afterwards
+ *   - Writing TimeRemaining starts the auto-off timer; writing 0 doesn't cancel it, but
+ *     switching the heater off does
+ *   - GENA events (SUBSCRIBE to /upnp/event/deviceevent1) push changes to the hub
+ */
+
+import groovy.transform.Field
+import groovy.json.JsonOutput
+
+@Field static final String VERSION = "0.1.0"
+@Field static final List   PORTS = [49153, 49152, 49154, 49155]   // the heater picks one when it starts
+@Field static final Map    MODE_NAMES = [0: "off", 1: "frostProtect", 2: "high", 3: "low", 4: "ecoSmart"]
+@Field static final List   HEAT_MODES = ["high", "low", "ecoSmart"]   // what "on" can mean
+@Field static final int    MIN_F = 40
+@Field static final int    MAX_F = 85
+@Field static final int    FROST_F = 40          // Frost Protect's fixed setpoint
+@Field static final int    MAX_TIMER_MIN = 1440  // the heater takes more; a day is plenty
+@Field static final int    TIMEOUT_S = 5
+@Field static final int    SUB_SECS = 1800       // event subscription length we ask for
+@Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
+@Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
+
+metadata {
+    definition(
+        name:      "Holmes Wemo Heater",
+        namespace: "brossow",
+        author:    "brossow",
+        importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/holmes-wemo-heater/holmes-wemo-heater.groovy",
+    ) {
+        capability "Actuator"
+        capability "Sensor"
+        capability "Switch"                  // on = the heating mode chosen in Preferences; off = Off
+        capability "TemperatureMeasurement"  // room temperature, from the heater's own sensor
+        capability "Thermostat"              // modes off and heat; heatingSetpoint is the heater's setpoint
+        capability "Refresh"
+        capability "Initialize"
+
+        attribute "heaterMode",    "enum", ["off", "frostProtect", "high", "low", "ecoSmart"]
+        attribute "timeRemaining", "number"   // auto-off timer, minutes; 0 = no timer
+        attribute "healthStatus",  "enum", ["online", "offline"]
+        attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
+        attribute "driverVersion", "string"
+
+        command "setHeaterMode", [[name: "mode*", type: "ENUM", constraints: ["off", "frostProtect", "high", "low", "ecoSmart"],
+                                   description: "Frost Protect holds the room at 40 °F; EcoSmart lets the heater choose High or Low"]]
+        command "setAutoOffTimer", [[name: "minutes*", type: "NUMBER", description: "Turn off after this many minutes (1–1440). Turns the heater on if it's off."]]
+        command "cancelAutoOffTimer"
+    }
+
+    preferences {
+        input "ipAddress", "text", title: "Heater IP address", description: "Give the heater a fixed address (DHCP reservation) in your router", required: true
+        input "port", "number", title: "Port (leave blank to find it)", description: "Usually 49153; the heater can move between 49152 and 49155", required: false
+        input "onMode", "enum", title: "Switching on (or heat mode) uses",
+              options: ["last": "The last heating mode used", "high": "High", "low": "Low", "ecoSmart": "EcoSmart"], defaultValue: "last"
+        input "pollMinutes", "enum", title: "Check the heater every",
+              options: ["1": "1 minute", "5": "5 minutes", "10": "10 minutes", "15": "15 minutes", "30": "30 minutes"], defaultValue: "5"
+        input "useEvents", "bool", title: "Live updates (the heater tells the hub about changes as they happen)", defaultValue: true
+        input "logEnable", "bool", title: "Debug logging (turns itself off after 30 minutes)", defaultValue: false
+        input "txtEnable", "bool", title: "Description text logging", defaultValue: true
+    }
+}
+
+// ── Lifecycle ─────────────────────────────────────────────────────────────
+
+def installed() {
+    initialize()
+}
+
+def updated() {
+    log.info "${device.displayName}: preferences saved (driver ${VERSION})"
+    unschedule()
+    if (logEnable) runIn(1800, "logsOff")
+    if (!useEventsOn()) unsubscribe()
+    initialize()
+}
+
+def initialize() {
+    sendIfChanged("driverVersion", VERSION)
+    sendIfChanged("supportedThermostatModes", JsonOutput.toJson(["off", "heat"]))
+    sendIfChanged("supportedThermostatFanModes", JsonOutput.toJson(["auto"]))
+    sendIfChanged("thermostatFanMode", "auto")
+    state.failures = 0
+    state.queue = []
+    if (!ip()) {
+        log.warn "${device.displayName}: set the heater's IP address in Preferences"
+        sendIfChanged("healthStatus", "offline")
+        return
+    }
+    if (settings.port) state.port = settings.port as int
+    else if (!(state.port in PORTS)) state.port = PORTS[0]
+    int every = (settings.pollMinutes ?: "5") as int
+    int sec = new Random().nextInt(60)
+    schedule(every == 1 ? "${sec} * * ? * *" : "${sec} */${every} * ? * *", "poll")
+    refresh()
+    if (useEventsOn()) {
+        state.remove("sid")
+        runIn(5, "subscribe")
+    }
+}
+
+def uninstalled() {
+    unschedule()
+    unsubscribe()
+}
+
+def logsOff() {
+    log.info "${device.displayName}: debug logging turned off"
+    device.updateSetting("logEnable", [value: "false", type: "bool"])
+}
+
+// ── Commands ──────────────────────────────────────────────────────────────
+
+def refresh() {
+    soap("deviceinfo", "GetInformation")
+    poll()
+    soap("basicevent", "GetSignalStrength")
+}
+
+def poll() {
+    soap("deviceevent", "GetAttributes")
+    if (now() - ((state.signalAt ?: 0L) as long) > SIGNAL_EVERY_MS) soap("basicevent", "GetSignalStrength")
+}
+
+def on()   { setHeaterMode(onModeName()) }
+def heat() { setHeaterMode(onModeName()) }
+def off()  { setHeaterMode("off") }
+
+def setThermostatMode(mode) {
+    switch (mode?.toString()) {
+        case "off":  off(); break
+        case "heat": heat(); break
+        default:     log.warn "${device.displayName}: thermostat mode '${mode}' isn't something this heater can do (it does off and heat)"
+    }
+}
+
+def auto()          { notSupported("auto mode") }
+def cool()          { notSupported("cooling") }
+def emergencyHeat() { notSupported("emergency heat") }
+def fanAuto()       { }   // there's no separate fan to control
+def fanOn()         { notSupported("fan-only mode") }
+def fanCirculate()  { notSupported("fan circulation") }
+def setThermostatFanMode(mode) { if (mode?.toString() != "auto") notSupported("fan mode '${mode}'") }
+def setCoolingSetpoint(temp)   { notSupported("a cooling setpoint") }
+def setSchedule(schedule)      { notSupported("schedules (use Rule Machine or Thermostat Scheduler)") }
+
+def setHeaterMode(mode) {
+    String m = mode?.toString()
+    Integer code = MODE_NAMES.find { k, v -> v == m }?.key
+    if (code == null) {
+        log.warn "${device.displayName}: unknown heater mode '${mode}' (off, frostProtect, high, low, ecoSmart)"
+        return
+    }
+    logDebug "setHeaterMode ${m}"
+    List steps = [[Mode: code]]
+    // Leaving Frost Protect leaves the setpoint at 40 °F; put back the one in use before
+    if (m in HEAT_MODES && currentHeaterMode() == "frostProtect" && state.comfortF) steps << [SetTemperature: state.comfortF]
+    queueSet(steps)
+}
+
+def setHeatingSetpoint(temp) {
+    if (temp == null) return
+    BigDecimal f = toF(temp as BigDecimal)
+    int want = f.setScale(0, BigDecimal.ROUND_HALF_UP) as int
+    int clamped = Math.max(MIN_F, Math.min(MAX_F, want))
+    if (clamped != want) log.warn "${device.displayName}: the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}; using ${fmt(clamped)}"
+    state.comfortF = clamped
+    if (currentHeaterMode() == "frostProtect") {
+        // Frost Protect has its own fixed setpoint; this one applies when a heating mode is chosen
+        logInfo "setpoint ${fmt(clamped)} saved for when the heater leaves Frost Protect"
+        return
+    }
+    queueSet([[SetTemperature: clamped]])
+}
+
+def setAutoOffTimer(minutes) {
+    int m = (minutes ?: 0) as int
+    if (m < 1 || m > MAX_TIMER_MIN) {
+        log.warn "${device.displayName}: the timer takes 1–${MAX_TIMER_MIN} minutes"
+        return
+    }
+    List steps = []
+    if (currentHeaterMode() in [null, "off"]) steps << [Mode: modeCode(onModeName())]
+    steps << [TimeRemaining: m]
+    queueSet(steps)
+}
+
+// The heater ignores TimeRemaining = 0. Switching it off clears the timer, so: off, then
+// straight back to the same mode and setpoint.
+def cancelAutoOffTimer() {
+    String mode = currentHeaterMode()
+    if (!((device.currentValue("timeRemaining") ?: 0) as int)) {
+        logDebug "no timer running"
+        return
+    }
+    List steps = [[Mode: 0]]
+    if (mode && mode != "off") {
+        steps << [Mode: modeCode(mode)]
+        if (mode != "frostProtect" && state.lastSetF) steps << [SetTemperature: state.lastSetF]
+    }
+    queueSet(steps)
+}
+
+private void notSupported(String what) {
+    log.warn "${device.displayName}: this heater doesn't do ${what}"
+}
+
+// ── Talking to the heater ─────────────────────────────────────────────────
+
+private String ip() { settings.ipAddress?.toString()?.trim() ?: null }
+
+// SetAttributes, one at a time, in order: each step waits for the one before it to be answered
+private void queueSet(List steps) {
+    if (!ip()) { log.warn "${device.displayName}: set the heater's IP address in Preferences"; return }
+    boolean idle = !(state.queue)
+    state.queue = (state.queue ?: []) + steps
+    if (idle) sendNext()
+}
+
+private void sendNext() {
+    List q = state.queue ?: []
+    if (!q) { runIn(2, "poll"); return }
+    Map step = q[0]
+    String list = step.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")
+    soap("deviceevent", "SetAttributes", "<attributeList>${xmlEscape(list)}</attributeList>", [step: step])
+}
+
+private void soap(String service, String action, String args = "", Map extra = [:]) {
+    if (!ip()) return
+    int p = (state.port ?: PORTS[0]) as int
+    String urn = "urn:Belkin:service:${service}:1"
+    String body = '<?xml version="1.0" encoding="utf-8"?>' +
+        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">' +
+        "<s:Body><u:${action} xmlns:u=\"${urn}\">${args}</u:${action}></s:Body></s:Envelope>"
+    Map params = [uri: "http://${ip()}:${p}", path: "/upnp/control/${service}1",
+                  headers: [SOAPACTION: "\"${urn}#${action}\""],
+                  requestContentType: "text/xml", contentType: "text/xml", body: body, timeout: TIMEOUT_S]
+    logDebug "→ ${action} ${extra.step ?: ''}"
+    asynchttpPost("soapResponse", params, [action: action, port: p] + extra)
+}
+
+def soapResponse(resp, Map data) {
+    String text = null
+    int status = 0
+    try {
+        status = resp.status as int
+        if (!resp.hasError()) text = resp.data?.toString()
+    } catch (Exception e) {
+        logDebug "${data.action} response unreadable: ${e.message}"
+    }
+    if (text == null) {
+        failed(data, status ? "HTTP ${status}" : (safeError(resp) ?: "no answer"))
+        return
+    }
+    succeeded()
+    switch (data.action) {
+        case "GetAttributes":
+            applyAttributes(attributesFrom(text))
+            break
+        case "SetAttributes":
+            List q = state.queue ?: []
+            if (q) state.queue = q.drop(1)
+            sendNext()
+            break
+        case "GetSignalStrength":
+            String s = tag(text, "SignalStrength")
+            if (s?.isInteger()) sendIfChanged("signalStrength", s as int, null, "%")
+            state.signalAt = now()
+            break
+        case "GetInformation":
+            applyInformation(unescape(text))
+            break
+    }
+}
+
+private void failed(Map data, String why) {
+    int n = ((state.failures ?: 0) as int) + 1
+    state.failures = n
+    if (data.action == "SetAttributes") {
+        log.warn "${device.displayName}: the heater didn't take ${data.step} (${why})"
+        state.queue = []
+    } else {
+        logDebug "${data.action} failed: ${why}"
+    }
+    // It may have moved port (it picks one of 49152–49155 when it starts); try the next one
+    int current = (state.port ?: PORTS[0]) as int
+    if (!settings.port && (data.port as Integer) == current) {
+        int i = PORTS.indexOf(current)
+        state.port = PORTS[(i + 1) % PORTS.size()]
+        logDebug "trying port ${state.port} next"
+    }
+    if (n >= OFFLINE_AFTER && device.currentValue("healthStatus") != "offline") {
+        log.warn "${device.displayName}: the heater isn't answering at ${ip()} (${why})"
+        sendIfChanged("healthStatus", "offline")
+    }
+}
+
+private void succeeded() {
+    state.failures = 0
+    if (device.currentValue("healthStatus") != "online") {
+        boolean wasOffline = device.currentValue("healthStatus") == "offline"
+        sendIfChanged("healthStatus", "online")
+        if (wasOffline) {
+            logInfo "back online"
+            // A heater that restarted has forgotten our subscription
+            if (useEventsOn()) { state.remove("sid"); runIn(2, "subscribe") }
+        }
+    }
+}
+
+private static String safeError(resp) {
+    try { return resp.errorMessage } catch (Exception e) { return null }
+}
+
+// ── Live updates (UPnP events) ────────────────────────────────────────────
+
+private boolean useEventsOn() { settings.useEvents != false }
+
+// Subscribes, or renews when we hold a subscription. Renewed well before it runs out.
+def subscribe() {
+    if (!useEventsOn() || !ip()) return
+    String host = "${ip()}:${state.port ?: PORTS[0]}"
+    Map headers = [HOST: host, TIMEOUT: "Second-${SUB_SECS}"]
+    if (state.sid) headers.SID = state.sid
+    else {
+        headers.CALLBACK = "<http://${location.hub.localIP}:39501/>"
+        headers.NT = "upnp:event"
+    }
+    logDebug "${state.sid ? 'renewing' : 'requesting'} live updates"
+    sendHubCommand(new hubitat.device.HubAction([method: "SUBSCRIBE", path: "/upnp/event/deviceevent1", headers: headers],
+                                                device.deviceNetworkId, [callback: "subscribeResponse"]))
+    runIn(SUB_SECS - 300, "subscribe")
+}
+
+def subscribeResponse(resp) {
+    Map h = [:]
+    Integer status = null
+    try {
+        Map msg = parseLanMessage(resp.description)
+        h = (msg?.headers ?: [:]).collectEntries { k, v -> [k?.toString()?.toUpperCase(), v] }
+        status = msg?.status as Integer
+    } catch (Exception e) {
+        logDebug "subscription answer unreadable: ${e.message}"
+    }
+    String sid = h.SID
+    if (sid) {
+        if (sid != state.sid) logDebug "live updates on (${sid})"
+        state.sid = sid
+    } else if (state.sid && status && status >= 400) {
+        // The heater no longer knows our subscription (it restarted): ask for a new one
+        logDebug "renewal refused (HTTP ${status}); subscribing again"
+        state.remove("sid")
+        runIn(2, "subscribe")
+    }
+}
+
+private void unsubscribe() {
+    if (!state.sid || !ip()) { state.remove("sid"); return }
+    sendHubCommand(new hubitat.device.HubAction([method: "UNSUBSCRIBE", path: "/upnp/event/deviceevent1",
+                                                 headers: [HOST: "${ip()}:${state.port ?: PORTS[0]}", SID: state.sid]],
+                                                device.deviceNetworkId))
+    state.remove("sid")
+}
+
+// Events from the heater arrive here. They're routed to this device because its network ID
+// is the heater's MAC address, which the driver sets on its first refresh.
+def parse(String description) {
+    Map msg = parseLanMessage(description)
+    String body = msg?.body
+    if (!body) return
+    Map attrs = attributesFrom(body)
+    if (attrs) {
+        logDebug "event ${attrs}"
+        succeeded()
+        applyAttributes(attrs)
+    } else {
+        // Some other notification (e.g. basicevent); read the full state instead
+        logDebug "event without attributes; checking the heater"
+        runIn(1, "poll")
+    }
+}
+
+// ── Heater state into attributes ──────────────────────────────────────────
+
+void applyAttributes(Map a) {
+    if (!a) return
+    if (a.TempUnit != null) state.unit = a.TempUnit == "0" ? "C" : "F"
+    String prevMode = currentHeaterMode()
+    String mode = a.Mode?.isInteger() ? MODE_NAMES[a.Mode as int] : null
+    if (mode) {
+        sendIfChanged("heaterMode", mode, "heater mode is ${mode}")
+        sendIfChanged("thermostatMode", mode == "off" ? "off" : "heat")
+        sendIfChanged("switch", mode == "off" ? "off" : "on", "switched ${mode == 'off' ? 'off' : 'on'}")
+        if (mode in HEAT_MODES) state.lastHeatMode = mode
+    }
+    BigDecimal temp = number(a.Temperature)
+    if (temp != null) sendIfChanged("temperature", inHubScale(temp, 1), "temperature is ${fmtDevice(temp)}", scaleUnit())
+    BigDecimal set = number(a.SetTemperature)
+    if (set != null) {
+        def shown = inHubScale(set, 0)
+        sendIfChanged("heatingSetpoint", shown, "heating setpoint is ${fmtDevice(set)}", scaleUnit())
+        sendIfChanged("thermostatSetpoint", shown, null, scaleUnit())
+        int setF = deviceToF(set).setScale(0, BigDecimal.ROUND_HALF_UP) as int
+        state.lastSetF = setF
+        // Remember the setpoint the heater was really heating to, not Frost Protect's 40
+        String m = mode ?: prevMode
+        if (m in HEAT_MODES && !(prevMode == "frostProtect" && setF == FROST_F)) state.comfortF = setF
+    }
+    if (a.TimeRemaining?.isInteger()) {
+        int left = a.TimeRemaining as int
+        sendIfChanged("timeRemaining", left, left ? "turns off in ${left} min" : "no auto-off timer", "min")
+    }
+    updateOperatingState(mode ?: prevMode, temp, set)
+}
+
+// Heating while a heating mode is on and the room is below the setpoint. The heater
+// doesn't report whether its element is running, so this follows its thermostat's logic.
+// Readings from this update are used directly; the rest come from the device.
+private void updateOperatingState(String mode, BigDecimal temp, BigDecimal set) {
+    def t = temp != null ? inHubScale(temp, 1) : device.currentValue("temperature")
+    def s = set != null ? inHubScale(set, 0) : device.currentValue("heatingSetpoint")
+    boolean heating = mode && mode != "off" && t != null && s != null && (t as BigDecimal) < (s as BigDecimal)
+    sendIfChanged("thermostatOperatingState", heating ? "heating" : "idle")
+}
+
+private void applyInformation(String text) {
+    ["firmwareVersion": "firmware", "productName": "model", "brandName": "brand", "FriendlyName": "wemoName"].each { tagName, key ->
+        String v = tag(text, tagName)
+        if (v && device.getDataValue(key) != v) device.updateDataValue(key, v)
+    }
+    // Events from the heater reach the device whose network ID is the heater's MAC address
+    String mac = tag(text, "macAddress")?.replaceAll(/[^0-9A-Fa-f]/, "")?.toUpperCase()
+    if (mac?.length() == 12 && device.deviceNetworkId != mac) {
+        try {
+            device.setDeviceNetworkId(mac)
+            logDebug "network ID set to the heater's MAC address"
+        } catch (Exception e) {
+            log.warn "${device.displayName}: couldn't set the network ID to the heater's MAC address (${e.message}). " +
+                     "Is another device already using it? Live updates won't arrive until that's sorted; polling still works."
+        }
+    }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+
+// Name/value pairs from a GetAttributes answer or an event, however many times escaped
+static Map attributesFrom(String text) {
+    Map out = [:]
+    if (!text) return out
+    String t = unescape(text)
+    (t =~ /<name>\s*(\w+)\s*<\/name>\s*<value>\s*([^<]*?)\s*<\/value>/).each { all, n, v -> out[n] = v }
+    out
+}
+
+static String unescape(String s) {
+    String t = s
+    for (int i = 0; i < 3 && (t.contains("&lt;") || t.contains("&amp;")); i++) {
+        t = t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    }
+    t
+}
+
+static String xmlEscape(String s) {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+static String tag(String text, String name) {
+    def m = text =~ /<${name}>\s*([^<]*?)\s*<\/${name}>/
+    m.find() ? m.group(1) : null
+}
+
+private static BigDecimal number(def v) {
+    v?.toString()?.isBigDecimal() ? (v.toString() as BigDecimal) : null
+}
+
+private String currentHeaterMode() { device.currentValue("heaterMode")?.toString() }
+
+private Integer modeCode(String name) { MODE_NAMES.find { k, v -> v == name }?.key }
+
+private String onModeName() {
+    String pref = settings.onMode ?: "last"
+    if (pref in HEAT_MODES) return pref
+    state.lastHeatMode in HEAT_MODES ? state.lastHeatMode : "high"
+}
+
+private String hubScale() { location.temperatureScale == "C" ? "C" : "F" }
+private String scaleUnit() { "°${hubScale()}" }
+private String deviceUnit() { state.unit ?: "F" }
+
+private BigDecimal deviceToF(BigDecimal v) { deviceUnit() == "C" ? v * 9 / 5 + 32 : v }
+
+// A hub-scale value (what a user or app sends) in °F
+private BigDecimal toF(BigDecimal v) { hubScale() == "C" ? v * 9 / 5 + 32 : v }
+
+// A device reading in the hub's scale
+private def inHubScale(BigDecimal v, int places) {
+    BigDecimal f = deviceToF(v)
+    BigDecimal out = hubScale() == "C" ? (f - 32) * 5 / 9 : f
+    out = out.setScale(places, BigDecimal.ROUND_HALF_UP)
+    places == 0 ? (out as int) : out
+}
+
+private String fmtDevice(BigDecimal v) { "${inHubScale(v, 1)}${scaleUnit()}" }
+private String fmt(int f) {
+    hubScale() == "C" ? "${(((f - 32) * 5 / 9) as BigDecimal).setScale(1, BigDecimal.ROUND_HALF_UP)}°C" : "${f}°F"
+}
+
+private void sendIfChanged(String name, def value, String text = null, String unit = null) {
+    if (device.currentValue(name)?.toString() == value?.toString()) return
+    Map e = [name: name, value: value]
+    if (unit) e.unit = unit
+    if (text) {
+        e.descriptionText = "${device.displayName} ${text}"
+        if (txtEnable) log.info e.descriptionText
+    }
+    sendEvent(e)
+}
+
+private void logInfo(String m) { if (txtEnable) log.info "${device.displayName}: ${m}" }
+private void logDebug(String m) { if (logEnable) log.debug "${device.displayName}: ${m}" }

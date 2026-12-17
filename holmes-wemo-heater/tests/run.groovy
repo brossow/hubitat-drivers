@@ -1,0 +1,408 @@
+// Off-hub tests for the Holmes Wemo Heater driver. Run with tests/run.sh.
+//
+// The driver file is parsed (never run, so metadata{} and preferences{} are skipped) on
+// top of HubStub, a minimal stand-in for the Hubitat sandbox. SOAP requests are queued and
+// the tests answer them the way a real heater does; events arrive through parse().
+//
+// The answers follow what a real HRH7404 sent back. Addresses are documentation-only
+// (192.0.2.x) and the MAC is made up.
+
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import org.codehaus.groovy.control.CompilerConfiguration
+
+def gcl = new GroovyClassLoader(this.class.classLoader)
+gcl.parseClass('''
+package hubitat.device
+class HubAction {
+  Map params; String dni; Map options
+  HubAction(Map p, String d = null, Map o = null) { params = p; dni = d; options = o }
+}''')
+gcl.parseClass('''
+class FakeResponse {
+  int status
+  String data
+  boolean hasError() { status < 200 || status >= 300 }
+  String getErrorMessage() { hasError() ? "status code: ${status}" : null }
+}
+class FakeHubResponse { String description }
+abstract class HubStub extends Script {
+  Map settingsMap = [:]
+  Map state = [:]
+  Map attrs = [:]
+  Map data = [:]
+  List events = []
+  List logs = []
+  List pending = []      // [handler, params, data] waiting for an answer
+  List hubCommands = []
+  Map scheduled = [:]    // handler name -> seconds, or the cron string
+  long clock = 1767225600000L   // 2026-01-01T00:00:00Z
+  def log = [error: { m -> logs << "error: $m" }, warn: { m -> logs << "warn: $m" },
+             info: { m -> logs << "info: $m" }, debug: { m -> }]
+  Map location = [hub: [localIP: "192.0.2.2"], temperatureScale: "F"]
+  def device = null
+  Map getSettings() { settingsMap }
+  def propertyMissing(String n) { settingsMap[n] }
+  long now() { clock }
+  void advance(long ms) { clock += ms }
+  void sendEvent(Map m) { events << m; attrs[m.name] = m.value }
+  void asynchttpPost(String h, Map p, Map d = null) { pending << [h, p, d] }
+  void sendHubCommand(def a) { hubCommands << a }
+  void runIn(Number s, String h, Map o = null) { scheduled[h] = s }
+  void schedule(String cron, String h) { scheduled[h] = cron }
+  void unschedule(String h = null) { if (h == null) scheduled.clear() else scheduled.remove(h) }
+  Map parseLanMessage(String s) { new groovy.json.JsonSlurper().parseText(s) }
+  void setup() {
+    def self = this
+    device = [displayName: "Heater", deviceNetworkId: "temp-dni",
+              setDeviceNetworkId: { String v -> self.device.deviceNetworkId = v },
+              currentValue: { String a -> self.attrs[a] },
+              getDataValue: { String k -> self.data[k] },
+              updateDataValue: { String k, String v -> self.data[k] = v },
+              updateSetting: { String n, Map v -> self.settingsMap[n] = v.value }]
+  }
+}''')
+def shell = new GroovyShell(gcl, new Binding(), new CompilerConfiguration(scriptBaseClass: 'HubStub'))
+def driverFile = new File(args[0])
+def manifest = new JsonSlurper().parse(new File(args[1]))
+String filter = args.length > 2 ? args[2] : ""
+
+def fresh = { Map settings = [:] ->
+  def d = shell.parse(driverFile)
+  d.setup()
+  d.settingsMap.putAll([ipAddress: "192.0.2.37", onMode: "last", pollMinutes: "5", useEvents: true, txtEnable: true] + settings)
+  d
+}
+def resp = { int status, String body = "" -> gcl.loadClass("FakeResponse").newInstance(status: status, data: body) }
+
+// What the heater sends back, escaped once inside the SOAP body as it really is
+def esc = { String s -> s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+def envelope = { String action, String inner ->
+  """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>
+<u:${action}Response xmlns:u="urn:Belkin:service:deviceevent:1">
+${inner}
+</u:${action}Response>
+</s:Body> </s:Envelope>"""
+}
+def attrList = { Map a -> "<attributeList>" + esc(a.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")) + "</attributeList>" }
+Map base = [Mode: 2, Temperature: "63.0", SetTemperature: "70.0", AutoOffTime: 0, RunMode: 0, TimeRemaining: 0, WemoDisabled: 0, TempUnit: 1]
+def heaterState = { Map more = [:] -> envelope("GetAttributes", attrList(base + more)) }
+def setOk = envelope("SetAttributes", "<attributeList>0</attributeList>")
+def info = envelope("GetInformation", "<Information>" + esc("<Device><DeviceInformation><firmwareVersion>WeMo_WW_2.00.0000.PVT-OWRT-Smart</firmwareVersion><macAddress>0200005E0001</macAddress><FriendlyName>Test Heater</FriendlyName><brandName>Holmes</brandName><productName>HeaterA</productName></DeviceInformation></Device>") + "</Information>")
+def signal = envelope("GetSignalStrength", "<SignalStrength>47</SignalStrength>")
+
+// Answer the oldest queued request
+def answer = { d, int status, String body = "" ->
+  def (h, p, data) = d.pending.remove(0)
+  d."$h"(resp(status, body), data)
+  [p, data]
+}
+// Answer every queued request with whatever fits it, the way a healthy heater would
+def answerAll = { d, Map more = [:] ->
+  int guard = 0
+  while (d.pending && guard++ < 50) {
+    String a = d.pending[0][2].action
+    answer(d, 200, a == "GetAttributes" ? heaterState(more) : a == "GetInformation" ? info : a == "GetSignalStrength" ? signal : setOk)
+  }
+}
+def actions = { d -> d.pending.collect { it[2].action } }
+def steps = { d -> d.pending.findAll { it[2].action == "SetAttributes" }.collect { it[2].step } }
+// Answers SetAttributes one at a time and collects the steps in the order they were sent
+def drainSets = { d ->
+  List sent = []
+  int guard = 0
+  while (d.pending && guard++ < 50) {
+    def (p, data) = answer(d, 200, d.pending[0][2].action == "SetAttributes" ? setOk : heaterState())
+    if (data.step) sent << data.step
+  }
+  sent
+}
+def named = { d, String n -> d.events.findAll { it.name == n }*.value }
+def ready = { Map settings = [:], Map more = [:] -> def d = fresh(settings); d.poll(); answerAll(d, more); d.events.clear(); d }
+
+int failures = 0, ran = 0
+def test = { String name, Closure body ->
+  if (!name.toLowerCase().contains(filter.toLowerCase())) return
+  ran++
+  boolean ok; String detail = ""
+  try { def r = body(); ok = r[0]; detail = r[1].toString() }
+  catch (Throwable e) { ok = false; detail = "threw ${e.class.simpleName}: ${e.message}" }
+  if (!ok) failures++
+  println "${ok ? 'PASS' : 'FAIL'}  $name${!ok && detail ? '  ' + detail : ''}"
+}
+
+// ── Reading the heater ────────────────────────────────────────────────────
+
+test("parse: attributes come out of a singly or doubly escaped list") {
+  def d = fresh()
+  Map once = d.attributesFrom(heaterState())
+  Map twice = d.attributesFrom(esc(heaterState()))
+  [once.Mode == "2" && once.SetTemperature == "70.0" && once == twice && once.size() == 8, [once, twice]]
+}
+
+test("poll: a GetAttributes answer fills in every attribute") {
+  def d = fresh(); d.poll(); answerAll(d)
+  Map want = [heaterMode: "high", thermostatMode: "heat", switch: "on", temperature: 63.0, heatingSetpoint: 70,
+              thermostatSetpoint: 70, timeRemaining: 0, thermostatOperatingState: "heating", healthStatus: "online", signalStrength: 47]
+  Map got = want.collectEntries { k, v -> [k, d.attrs[k]] }
+  [got.toString() == want.toString(), got]
+}
+
+test("poll: the request is the deviceevent GetAttributes SOAP call") {
+  def d = fresh(); d.poll()
+  Map p = d.pending[0][1]
+  [p.uri == "http://192.0.2.37:49153" && p.path == "/upnp/control/deviceevent1" &&
+   p.headers.SOAPACTION == '"urn:Belkin:service:deviceevent:1#GetAttributes"' && p.body.contains("<u:GetAttributes "), p]
+}
+
+test("poll: the same state again sends no events") {
+  def d = ready(); d.poll(); answerAll(d)
+  [d.events.isEmpty(), d.events]
+}
+
+test("poll: off reads as switch off, thermostat off, idle") {
+  def d = ready(); d.poll(); answerAll(d, [Mode: 0])
+  [d.attrs.switch == "off" && d.attrs.thermostatMode == "off" && d.attrs.heaterMode == "off" && d.attrs.thermostatOperatingState == "idle", d.attrs]
+}
+
+test("poll: room at or above the setpoint is idle") {
+  def d = ready(); d.poll(); answerAll(d, [Temperature: "71.0"])
+  [d.attrs.thermostatOperatingState == "idle", d.attrs]
+}
+
+test("poll: every mode code maps to its name") {
+  def d = ready(); List got = []
+  [0, 1, 2, 3, 4].each { m -> d.poll(); answerAll(d, [Mode: m]); got << d.attrs.heaterMode }
+  [got == ["off", "frostProtect", "high", "low", "ecoSmart"], got]
+}
+
+test("poll: timer minutes become timeRemaining") {
+  def d = ready(); d.poll(); answerAll(d, [TimeRemaining: 59, AutoOffTime: 59])
+  [d.attrs.timeRemaining == 59, d.attrs]
+}
+
+test("refresh: GetInformation sets the network ID to the MAC and saves device data") {
+  def d = fresh(); d.refresh(); answerAll(d)
+  [d.device.deviceNetworkId == "0200005E0001" && d.data.model == "HeaterA" && d.data.brand == "Holmes" && d.data.wemoName == "Test Heater", [d.device.deviceNetworkId, d.data]]
+}
+
+// ── Commands ──────────────────────────────────────────────────────────────
+
+test("off: sends Mode 0") {
+  def d = ready(); d.off()
+  [drainSets(d) == [[Mode: 0]], d.logs]
+}
+
+test("on: goes back to the last heating mode") {
+  def d = ready([:], [Mode: 3]); d.off(); drainSets(d); d.poll(); answerAll(d, [Mode: 0])
+  d.on()
+  [drainSets(d) == [[Mode: 3]], d.state]
+}
+
+test("on: a fixed heating mode in Preferences wins") {
+  def d = ready([onMode: "ecoSmart"], [Mode: 3]); d.on()
+  [drainSets(d) == [[Mode: 4]], d.logs]
+}
+
+test("on: with nothing remembered, High") {
+  def d = fresh(); d.on()
+  [drainSets(d) == [[Mode: 2]], d.logs]
+}
+
+test("setThermostatMode: heat and off work; cool is refused without a request") {
+  def d = ready(); d.setThermostatMode("cool")
+  boolean none = d.pending.isEmpty() && d.logs.any { it.contains("'cool'") }
+  d.setThermostatMode("off")
+  [none && drainSets(d) == [[Mode: 0]], d.logs]
+}
+
+test("setHeaterMode: an unknown name is refused") {
+  def d = ready(); d.setHeaterMode("turbo")
+  [d.pending.isEmpty() && d.logs.any { it.startsWith("warn") }, d.logs]
+}
+
+test("setHeatingSetpoint: whole degrees, clamped to 40–85 °F with a warning") {
+  def d = ready(); d.setHeatingSetpoint(70.4); List a = drainSets(d)
+  d.setHeatingSetpoint(95); List b = drainSets(d)
+  d.setHeatingSetpoint(30); List c = drainSets(d)
+  [a == [[SetTemperature: 70]] && b == [[SetTemperature: 85]] && c == [[SetTemperature: 40]] && d.logs.count { it.startsWith("warn") } == 2, [a, b, c, d.logs]]
+}
+
+test("setAttributes: the attribute list is escaped once inside the SOAP body") {
+  def d = ready(); d.setHeatingSetpoint(72)
+  String body = d.pending[0][1].body
+  [body.contains("<attributeList>&lt;attribute&gt;&lt;name&gt;SetTemperature&lt;/name&gt;&lt;value&gt;72&lt;/value&gt;&lt;/attribute&gt;</attributeList>") &&
+   d.pending[0][1].headers.SOAPACTION == '"urn:Belkin:service:deviceevent:1#SetAttributes"', body]
+}
+
+test("setAttributes: steps go one at a time, each after the last is answered") {
+  def d = ready(); d.setAutoOffTimer(30); d.off()   // off while the timer step is still out
+  int out = d.pending.count { it[2].action == "SetAttributes" }
+  [out == 1 && drainSets(d) == [[TimeRemaining: 30], [Mode: 0]], [out, d.pending]]
+}
+
+test("setAttributes: a refused step drops the rest and warns") {
+  def d = ready([port: 49153]); d.setAutoOffTimer(30); d.off()
+  answer(d, 500)
+  [d.pending.isEmpty() && d.state.queue == [] && d.logs.any { it.contains("didn't take") }, [d.pending, d.logs]]
+}
+
+test("setAttributes: a fresh read follows the last step") {
+  def d = ready(); d.off(); answer(d, 200, setOk)
+  [d.scheduled.poll == 2, d.scheduled]
+}
+
+// ── Frost Protect ─────────────────────────────────────────────────────────
+
+test("frost: leaving Frost Protect puts the previous setpoint back, after the mode") {
+  def d = ready()                                     // High at 70
+  d.setHeaterMode("frostProtect"); drainSets(d)
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  d.setHeaterMode("high")
+  [drainSets(d) == [[Mode: 2], [SetTemperature: 70]], d.state]
+}
+
+test("frost: the heater's 40 °F after leaving Frost Protect isn't taken as the new setpoint") {
+  def d = ready()
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  d.poll(); answerAll(d, [Mode: 2, SetTemperature: "40.0"])   // someone pressed High on the heater
+  [d.state.comfortF == 70, d.state]
+}
+
+test("frost: a setpoint set during Frost Protect is kept for later, not sent") {
+  def d = ready(); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  d.setHeatingSetpoint(68)
+  boolean none = d.pending.isEmpty()
+  d.setHeaterMode("low")
+  [none && drainSets(d) == [[Mode: 3], [SetTemperature: 68]], d.state]
+}
+
+// ── Timer ─────────────────────────────────────────────────────────────────
+
+test("timer: sets TimeRemaining; turns the heater on first when it's off") {
+  def d = ready(); d.setAutoOffTimer(45); List a = drainSets(d)
+  d.poll(); answerAll(d, [Mode: 0])
+  d.setAutoOffTimer(45); List b = drainSets(d)
+  [a == [[TimeRemaining: 45]] && b == [[Mode: 2], [TimeRemaining: 45]], [a, b]]
+}
+
+test("timer: out-of-range minutes are refused") {
+  def d = ready(); d.setAutoOffTimer(0); d.setAutoOffTimer(2000)
+  [d.pending.isEmpty() && d.logs.count { it.startsWith("warn") } == 2, d.logs]
+}
+
+test("timer: cancel switches off and back to the same mode and setpoint") {
+  def d = ready(); d.poll(); answerAll(d, [Mode: 3, SetTemperature: "68.0", TimeRemaining: 20])
+  d.cancelAutoOffTimer()
+  [drainSets(d) == [[Mode: 0], [Mode: 3], [SetTemperature: 68]], d.logs]
+}
+
+test("timer: cancel with no timer running does nothing") {
+  def d = ready(); d.cancelAutoOffTimer()
+  [d.pending.isEmpty(), d.pending]
+}
+
+// ── Health and ports ──────────────────────────────────────────────────────
+
+test("health: one failed poll stays online; two go offline") {
+  def d = ready([port: 49153])
+  d.poll(); answer(d, 408); d.pending.clear()
+  def after1 = d.attrs.healthStatus
+  d.poll(); answer(d, 408); d.pending.clear()
+  [after1 == "online" && d.attrs.healthStatus == "offline", [after1, d.attrs.healthStatus]]
+}
+
+test("health: back online after a good answer, and live updates are asked for again") {
+  def d = ready([port: 49153]); d.state.sid = "uuid:old"
+  2.times { d.poll(); answer(d, 408); d.pending.clear() }
+  d.poll(); answerAll(d)
+  [d.attrs.healthStatus == "online" && d.state.sid == null && d.scheduled.subscribe == 2, [d.attrs.healthStatus, d.state, d.scheduled]]
+}
+
+test("ports: with no port set, a failure moves on to the next port") {
+  def d = ready()
+  List seen = []
+  5.times { d.poll(); seen << (d.pending[0][1].uri.split(":")[-1] as int); answer(d, 408); d.pending.clear() }
+  [seen == [49153, 49152, 49154, 49155, 49153], seen]
+}
+
+test("ports: a port set in Preferences is kept") {
+  def d = ready([port: 49155]); d.initialize(); d.pending.clear()
+  3.times { d.poll(); answer(d, 408); d.pending.clear() }
+  d.poll()
+  [d.pending[0][1].uri.endsWith(":49155"), d.pending[0][1].uri]
+}
+
+test("initialize: no IP address means offline and no requests") {
+  def d = fresh([ipAddress: ""]); d.initialize()
+  [d.pending.isEmpty() && d.attrs.healthStatus == "offline", d.attrs]
+}
+
+test("initialize: polls on the chosen interval and advertises off/heat") {
+  def d = fresh([pollMinutes: "10"]); d.initialize()
+  [d.scheduled.poll ==~ /\d+ \*\/10 \* \? \* \*/ && d.attrs.supportedThermostatModes == '["off","heat"]', [d.scheduled, d.attrs]]
+}
+
+// ── Live updates ──────────────────────────────────────────────────────────
+
+test("events: a pushed attribute list updates the device") {
+  def d = ready()
+  String body = '<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><attributeList>' +
+                esc("<attribute><name>Mode</name><value>3</value></attribute><attribute><name>Temperature</name><value>65.0</value></attribute>") +
+                '</attributeList></e:property></e:propertyset>'
+  d.parse(JsonOutput.toJson([body: body, headers: [SID: "uuid:x"]]))
+  [d.attrs.heaterMode == "low" && d.attrs.temperature == 65.0 && d.pending.isEmpty(), d.attrs]
+}
+
+test("events: a push without attributes asks for the full state") {
+  def d = ready()
+  d.parse(JsonOutput.toJson([body: '<e:propertyset><e:property><BinaryState>0</BinaryState></e:property></e:propertyset>']))
+  [d.scheduled.poll == 1, d.scheduled]
+}
+
+test("subscribe: first time sends CALLBACK to the hub; later ones renew by SID") {
+  def d = ready(); d.subscribe()
+  Map first = d.hubCommands[0].params
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 200, headers: [sid: "uuid:abc"]])))
+  d.subscribe()
+  Map second = d.hubCommands[1].params
+  [first.method == "SUBSCRIBE" && first.headers.CALLBACK == "<http://192.0.2.2:39501/>" && first.headers.NT == "upnp:event" &&
+   second.headers.SID == "uuid:abc" && !second.headers.CALLBACK && d.scheduled.subscribe == 1500, [first, second]]
+}
+
+test("subscribe: a refused renewal starts a new subscription") {
+  def d = ready(); d.state.sid = "uuid:old"
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 412, headers: [:]])))
+  [d.state.sid == null && d.scheduled.subscribe == 2, [d.state, d.scheduled]]
+}
+
+test("subscribe: off in Preferences means no subscription") {
+  def d = ready([useEvents: false]); d.subscribe()
+  [d.hubCommands.isEmpty(), d.hubCommands]
+}
+
+// ── Units ─────────────────────────────────────────────────────────────────
+
+test("celsius hub: readings converted; a setpoint in °C is sent in °F") {
+  def d = fresh(); d.location.temperatureScale = "C"
+  d.poll(); answerAll(d)
+  boolean shown = d.attrs.temperature == 17.2 && d.attrs.heatingSetpoint == 21
+  d.setHeatingSetpoint(22)
+  [shown && drainSets(d) == [[SetTemperature: 72]], d.attrs]
+}
+
+test("celsius heater: a heater set to °C is read correctly on a °F hub") {
+  def d = fresh(); d.poll(); answerAll(d, [TempUnit: 0, Temperature: "20.0", SetTemperature: "21.0"])
+  [d.attrs.temperature == 68.0 && d.attrs.heatingSetpoint == 70, d.attrs]
+}
+
+// ── Packaging ─────────────────────────────────────────────────────────────
+
+test("version: driver header, VERSION and manifest agree") {
+  String src = driverFile.text
+  String v = (src =~ /VERSION = "([^"]+)"/)[0][1]
+  [v == manifest.version, [v, manifest.version]]
+}
+
+println "\n${ran - failures}/${ran} passed"
+if (failures) System.exit(1)

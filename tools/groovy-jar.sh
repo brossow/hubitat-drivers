@@ -10,7 +10,8 @@ JAR="$CACHE/groovy-all-$GROOVY_VERSION.jar"
 
 if [ ! -f "$JAR" ]; then
     mkdir -p "$CACHE"
-    curl -sfL -o "$JAR.tmp" \
+    # Maven Central now and then answers with an error; try again before giving up
+    curl -sfL --retry 4 --retry-delay 5 --retry-all-errors -o "$JAR.tmp" \
         "https://repo1.maven.org/maven2/org/codehaus/groovy/groovy-all/$GROOVY_VERSION/groovy-all-$GROOVY_VERSION.jar"
     echo "$GROOVY_SHA1  $JAR.tmp" | shasum -a 1 -c - >/dev/null
     mv "$JAR.tmp" "$JAR"

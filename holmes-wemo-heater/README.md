@@ -49,7 +49,7 @@ The driver can't do anything about a power cut or someone pressing the heater's 
 
 Within a few seconds the device should show the heater's mode, setpoint and temperature, and `healthStatus` should be `online`.
 
-On its first refresh the driver changes the device's **Device Network Id** to the heater's MAC address. That's how the hub knows which device a live update from the heater belongs to. Don't create two devices for the same heater: the second one can't take the same network ID, and it won't get live updates.
+When you save the IP address, the driver changes the device's **Device Network Id** to that address in hex (for example, 192.168.1.50 becomes `C0A80132`). That's how the hub knows which device a live update from the heater belongs to. It doesn't use the MAC address, because the one the heater reports is one off from the one it uses on Wi-Fi. Don't create two devices for the same heater: the second one can't take the same network ID, and it won't get live updates. Give the heater a fixed IP address (a DHCP reservation in your router) so it doesn't move.
 
 ## Attributes
 
@@ -186,8 +186,8 @@ Notes from pywemo's documentation: the password must be for a WPA2 (AES) network
 ## Troubleshooting
 
 - **`healthStatus` is offline after the heater was off.** That's expected: a heater that's off turns off its Wi-Fi. Press its power button. It comes back in the mode and setpoint it had.
-- **`healthStatus` is offline.** Check that the heater is plugged in and on Wi-Fi, that its IP address hasn't changed, and that the hub can reach it (see [Before you start](#before-you-start)).
-- **Changes made on the heater take a few minutes to show up.** Live updates aren't arriving. Check that the heater can reach the hub on TCP 39501, and that the device's Device Network Id is the heater's MAC address (12 hex digits). Polling keeps everything correct in the meantime.
+- **`healthStatus` is offline.** Check that the heater is plugged in and on Wi-Fi, that its IP address hasn't changed, and that the hub can reach it (see [Before you start](#before-you-start)). A request the heater drops is tried once more before it counts, and the driver moves to another port only when the current one is closed.
+- **Changes made on the heater take a few minutes to show up.** Live updates aren't arriving. Check that the heater can reach the hub on TCP 39501, and that the device's Device Network Id (shown under **Device Information** on the device page) is the heater's IP address in hex (8 characters). Polling keeps everything correct in the meantime.
 - **The setpoint jumped to 40 °F.** The heater was put into Frost Protect, maybe from its buttons. See [Frost Protect](#frost-protect).
 
 ## Tests

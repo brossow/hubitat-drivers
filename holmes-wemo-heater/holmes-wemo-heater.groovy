@@ -43,6 +43,9 @@ import groovy.json.JsonOutput
 @Field static final int    TIMEOUT_S = 5
 @Field static final int    SUB_SECS = 1800       // event subscription length we ask for
 @Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
+@Field static final int    STEP_GAP_MS = 1000    // between SetAttributes steps: the heater drops one sent right after another
+// Health per device, shared by the replies that arrive together, so "back online" is logged once
+@Field static final java.util.concurrent.ConcurrentHashMap HEALTH = new java.util.concurrent.ConcurrentHashMap()
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
 @Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
 // Overheat protection: see evaluateOverheat()
@@ -154,11 +157,12 @@ def initialize() {
     state.queue = []
     if (!ip()) {
         log.warn "${device.displayName}: set the heater's IP address in Preferences"
-        sendIfChanged("healthStatus", "offline")
+        setHealth("offline")
         return
     }
-    if (settings.port) state.port = settings.port as int
-    else if (!(state.port in PORTS)) state.port = PORTS[0]
+    // Start at the usual port; a refused connection moves on to the next
+    state.port = settings.port ? settings.port as int : PORTS[0]
+    setNetworkId()
     // runEveryNMinutes, not schedule(): the Thermostat capability's setSchedule makes
     // `schedule` a write-only property in this script. Its own handler, so a runIn(…, "poll")
     // refresh can't overwrite the periodic job.
@@ -193,7 +197,7 @@ def logsOff() {
 
 def refresh() {
     soap("deviceinfo", "GetInformation")
-    poll()
+    soap("deviceevent", "GetAttributes")
     soap("basicevent", "GetSignalStrength")
 }
 
@@ -373,10 +377,10 @@ private void soap(String service, String action, String args = "", Map extra = [
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">' +
         "<s:Body><u:${action} xmlns:u=\"${urn}\">${args}</u:${action}></s:Body></s:Envelope>"
     Map params = [uri: "http://${ip()}:${p}", path: "/upnp/control/${service}1",
-                  headers: [SOAPACTION: "\"${urn}#${action}\""],
+                  headers: [SOAPACTION: "\"${urn}#${action}\"", Connection: "close"],
                   requestContentType: "text/xml", contentType: "text/xml", body: body, timeout: TIMEOUT_S]
     logDebug "→ ${action} ${extra.step ?: ''}"
-    asynchttpPost("soapResponse", params, [action: action, port: p] + extra)
+    asynchttpPost("soapResponse", params, [service: service, action: action, args: args, port: p] + extra)
 }
 
 def soapResponse(resp, Map data) {
@@ -410,6 +414,7 @@ def soapResponse(resp, Map data) {
                 Map left = (state.missed as Map).findAll { k, v -> !step.containsKey(k) }
                 if (left) state.missed = left else state.remove("missed")
             }
+            if (state.queue) pauseExecution(STEP_GAP_MS)
             sendNext()
             break
         case "GetSignalStrength":
@@ -434,6 +439,15 @@ private void refused(Map data, int status) {
 }
 
 private void failed(Map data, String why) {
+    boolean closedPort = why?.toLowerCase()?.contains("refused")
+    // A dropped request on an open port is usually a hiccup: ask once more before counting it
+    if (!closedPort && !data.retried) {
+        logDebug "${data.action} got no answer (${why}); trying once more"
+        pauseExecution(STEP_GAP_MS)
+        soap(data.service as String, data.action as String, (data.args ?: "") as String,
+             (data.step ? [step: data.step] : [:]) + [retried: true])
+        return
+    }
     int n = ((state.failures ?: 0) as int) + 1
     state.failures = n
     if (!state.outageSince) state.outageSince = now()
@@ -447,21 +461,21 @@ private void failed(Map data, String why) {
     } else {
         logDebug "${data.action} failed: ${why}"
     }
-    // It may have moved port (it picks one of 49152–49155 when it starts); try the next one
+    // A closed port means it may have moved (it picks one of 49152–49155 when it starts); try the next one.
+    // No answer at all means it's off or off the network, and a different port won't help.
     int current = (state.port ?: PORTS[0]) as int
-    if (!settings.port && (data.port as Integer) == current) {
+    if (closedPort && !settings.port && (data.port as Integer) == current) {
         int i = PORTS.indexOf(current)
         state.port = PORTS[(i + 1) % PORTS.size()]
         logDebug "trying port ${state.port} next"
     }
-    if (n >= OFFLINE_AFTER && device.currentValue("healthStatus") != "offline") {
+    if (n >= OFFLINE_AFTER && setHealth("offline") != "offline") {
         if (currentHeaterMode() == "off") {
             log.warn "${device.displayName}: the heater isn't answering. It was last seen off, and a heater that's off turns off its Wi-Fi: " +
                      "someone needs to press its power button."
         } else {
             log.warn "${device.displayName}: the heater isn't answering at ${ip()} (${why})"
         }
-        sendIfChanged("healthStatus", "offline")
     }
 }
 
@@ -473,14 +487,38 @@ private void succeeded() {
         state.cameBack = true
         if (state.missed) runIn(1, "poll")
     }
-    if (device.currentValue("healthStatus") != "online") {
-        boolean wasOffline = device.currentValue("healthStatus") == "offline"
-        sendIfChanged("healthStatus", "online")
-        if (wasOffline) {
-            logInfo "back online"
-            // A heater that restarted has forgotten our subscription
-            if (useEventsOn()) { state.remove("sid"); runIn(2, "subscribe") }
-        }
+    if (setHealth("online") == "offline") {
+        logInfo "back online"
+        // A heater that restarted has forgotten our subscription
+        if (useEventsOn()) { state.remove("sid"); runIn(2, "subscribe") }
+    }
+}
+
+// Sets healthStatus and returns what it was. Replies that arrive together each see the
+// change only once, so it's logged once.
+private String setHealth(String v) {
+    def prev = HEALTH.put("${device.id}".toString(), v)
+    if (prev == null) prev = device.currentValue("healthStatus")
+    sendIfChanged("healthStatus", v)
+    prev?.toString()
+}
+
+// Events from the heater reach the device whose network ID is the heater's IP address in hex.
+// (Not its MAC: the one the heater reports is one off from the one it uses on Wi-Fi.)
+private void setNetworkId() {
+    List parts = ip().tokenize(".")
+    if (parts.size() != 4 || !parts.every { it.isInteger() && (it as int) in 0..255 }) {
+        log.warn "${device.displayName}: ${ip()} isn't an IP address like 192.168.1.50; live updates need one"
+        return
+    }
+    String hex = parts.collect { String.format("%02X", it as int) }.join("")
+    if (device.deviceNetworkId == hex) return
+    try {
+        device.setDeviceNetworkId(hex)
+        logDebug "network ID set to ${hex} (the heater's IP address in hex)"
+    } catch (Exception e) {
+        log.warn "${device.displayName}: couldn't set the network ID to ${hex} (${e.message}). " +
+                 "Is another device already using it? Live updates won't arrive until that's sorted; polling still works."
     }
 }
 
@@ -541,7 +579,7 @@ private void unsubscribe() {
 }
 
 // Events from the heater arrive here. They're routed to this device because its network ID
-// is the heater's MAC address, which the driver sets on its first refresh.
+// is the heater's IP address in hex, which the driver sets when it starts.
 def parse(String description) {
     Map msg = parseLanMessage(description)
     String body = msg?.body
@@ -781,20 +819,9 @@ private void updateOperatingState(String mode, BigDecimal temp, BigDecimal set) 
 }
 
 private void applyInformation(String text) {
-    ["firmwareVersion": "firmware", "productName": "model", "brandName": "brand", "FriendlyName": "wemoName"].each { tagName, key ->
+    ["firmwareVersion": "firmware", "macAddress": "reportedMac", "productName": "model", "brandName": "brand", "FriendlyName": "wemoName"].each { tagName, key ->
         String v = tag(text, tagName)
         if (v && device.getDataValue(key) != v) device.updateDataValue(key, v)
-    }
-    // Events from the heater reach the device whose network ID is the heater's MAC address
-    String mac = tag(text, "macAddress")?.replaceAll(/[^0-9A-Fa-f]/, "")?.toUpperCase()
-    if (mac?.length() == 12 && device.deviceNetworkId != mac) {
-        try {
-            device.setDeviceNetworkId(mac)
-            logDebug "network ID set to the heater's MAC address"
-        } catch (Exception e) {
-            log.warn "${device.displayName}: couldn't set the network ID to the heater's MAC address (${e.message}). " +
-                     "Is another device already using it? Live updates won't arrive until that's sorted; polling still works."
-        }
     }
 }
 

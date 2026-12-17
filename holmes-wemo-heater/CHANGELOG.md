@@ -14,6 +14,6 @@ First version.
 - `resumedInFrostProtect` and a log warning when the heater comes back from an outage or restart in Frost Protect after it had been heating. The driver leaves it there, and a missed heating command isn't applied then either.
 - Overheat protection, with a room limit you choose (**Highest room temperature allowed**, default 87 °F): the setpoint is kept 2 °F under the limit; over the limit the driver lowers the setpoint, then switches to Frost Protect, then raises an emergency (`overheatProtection`). A real off in an emergency only with **Emergency off** on and confirmed.
 - A heater set to °C gets its setpoints in °C.
-- Live updates through UPnP event subscriptions, plus polling every 1–30 minutes.
-- Finds the heater's port (49152–49155) when it moves.
+- Live updates through UPnP event subscriptions (the device's network ID is the heater's IP address in hex), plus polling every 1–30 minutes.
+- Finds the heater's port (49152–49155) when it moves. Commands are sent a second apart, and a dropped request is tried once more before it counts as a failure.
 - Off-hub tests (`tests/run.sh`), run by GitHub Actions.

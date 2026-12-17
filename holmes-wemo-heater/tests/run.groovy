@@ -22,8 +22,9 @@ gcl.parseClass('''
 class FakeResponse {
   int status
   String data
+  String error
   boolean hasError() { status < 200 || status >= 300 }
-  String getErrorMessage() { hasError() ? "status code: ${status}" : null }
+  String getErrorMessage() { hasError() ? (error ?: "status code: ${status}") : null }
 }
 class FakeHubResponse { String description }
 abstract class HubStub extends Script {
@@ -49,6 +50,7 @@ abstract class HubStub extends Script {
   void asynchttpPost(String h, Map p, Map d = null) { pending << [h, p, d] }
   void sendHubCommand(def a) { hubCommands << a }
   void runIn(Number s, String h, Map o = null) { scheduled[h] = s }
+  void pauseExecution(Number ms) { clock += ms as long }
   void runEvery1Minute(String h) { scheduled[h] = "every minute" }
   void runEvery5Minutes(String h) { scheduled[h] = "every 5 minutes" }
   void runEvery10Minutes(String h) { scheduled[h] = "every 10 minutes" }
@@ -78,7 +80,8 @@ def fresh = { Map settings = [:] ->
   d.settingsMap.putAll([ipAddress: "192.0.2.37", onMode: "last", pollMinutes: "5", useEvents: true, txtEnable: true] + settings)
   d
 }
-def resp = { int status, String body = "" -> gcl.loadClass("FakeResponse").newInstance(status: status, data: body) }
+// For a failure (status 408, as the hub reports a timeout or closed port) the body is the error text
+def resp = { int status, String body = "" -> gcl.loadClass("FakeResponse").newInstance(status: status, data: body, error: status == 408 ? body : null) }
 
 // What the heater sends back, escaped once inside the SOAP body as it really is
 def esc = { String s -> s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
@@ -109,6 +112,13 @@ def answerAll = { d, Map more = [:] ->
     String a = d.pending[0][2].action
     answer(d, 200, a == "GetAttributes" ? heaterState(more) : a == "GetInformation" ? info : a == "GetSignalStrength" ? signal : setOk)
   }
+}
+// The heater doesn't answer, nor the driver's one retry of the same request
+def noAnswer = { d, String err = "Read timed out" ->
+  def r = answer(d, 408, err)
+  int i = d.pending.findIndexOf { it[2].retried && it[2].action == r[1].action }
+  if (!r[1].retried && i >= 0) { def x = d.pending.remove(i); d."${x[0]}"(resp(408, err), x[2]) }
+  r
 }
 def actions = { d -> d.pending.collect { it[2].action } }
 def steps = { d -> d.pending.findAll { it[2].action == "SetAttributes" }.collect { it[2].step } }
@@ -186,9 +196,19 @@ test("poll: timer minutes become timeRemaining") {
   [d.attrs.timeRemaining == 59, d.attrs]
 }
 
-test("refresh: GetInformation sets the network ID to the MAC and saves device data") {
-  def d = fresh(); d.refresh(); answerAll(d)
-  [d.device.deviceNetworkId == "0200005E0001" && d.data.model == "HeaterA" && d.data.brand == "Holmes" && d.data.wemoName == "Test Heater", [d.device.deviceNetworkId, d.data]]
+test("initialize: the network ID is the IP address in hex (the reported MAC is one off from the real one)") {
+  def d = fresh(); d.initialize()
+  [d.device.deviceNetworkId == "C0000225", d.device.deviceNetworkId]
+}
+
+test("refresh: GetInformation saves device data, including the reported MAC, but leaves the network ID alone") {
+  def d = fresh(); d.initialize(); d.pending.clear(); d.refresh(); answerAll(d)
+  [d.device.deviceNetworkId == "C0000225" && d.data.reportedMac == "0200005E0001" && d.data.model == "HeaterA" && d.data.brand == "Holmes" && d.data.wemoName == "Test Heater", [d.device.deviceNetworkId, d.data]]
+}
+
+test("refresh: one request each, no duplicate signal reading") {
+  def d = fresh(); d.refresh()
+  [actions(d).sort() == ["GetAttributes", "GetInformation", "GetSignalStrength"], actions(d)]
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────
@@ -382,8 +402,8 @@ test("timer: survives Save Preferences, and one that ended meanwhile finishes") 
 
 // ── Missed commands and restarts ───────────────────────────────────────────
 
-def outage = { d -> 2.times { d.poll(); answer(d, 408); d.pending.clear() } }
-def failSet = { d -> while (d.pending) { def a = d.pending[0][2].action; answer(d, 408); if (a != "SetAttributes") break } ; d.pending.clear() }
+def outage = { d -> 2.times { d.poll(); noAnswer(d); d.pending.clear() } }
+def failSet = { d -> while (d.pending) { def a = d.pending[0][2].action; noAnswer(d); if (a != "SetAttributes") break } ; d.pending.clear() }
 
 test("catch-up: a heat command missed while unreachable is applied when it's back") {
   def d = ready(); d.off(); drainSets(d); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
@@ -623,21 +643,21 @@ test("celsius heater: setpoints are sent in °C") {
 
 test("health: one failed poll stays online; two go offline") {
   def d = ready([port: 49153])
-  d.poll(); answer(d, 408); d.pending.clear()
+  d.poll(); noAnswer(d); d.pending.clear()
   def after1 = d.attrs.healthStatus
-  d.poll(); answer(d, 408); d.pending.clear()
+  d.poll(); noAnswer(d); d.pending.clear()
   [after1 == "online" && d.attrs.healthStatus == "offline", [after1, d.attrs.healthStatus]]
 }
 
 test("health: offline after last being seen off says the power button is needed") {
   def d = ready([port: 49153, offAction: "off", offConfirmed: true]); d.poll(); answerAll(d, [Mode: 0])
-  2.times { d.poll(); answer(d, 408); d.pending.clear() }
+  2.times { d.poll(); noAnswer(d); d.pending.clear() }
   [d.attrs.healthStatus == "offline" && d.logs.any { it.contains("press its power button") }, d.logs]
 }
 
 test("health: back online after a good answer, and live updates are asked for again") {
   def d = ready([port: 49153]); d.state.sid = "uuid:old"
-  2.times { d.poll(); answer(d, 408); d.pending.clear() }
+  2.times { d.poll(); noAnswer(d); d.pending.clear() }
   d.poll(); answerAll(d)
   [d.attrs.healthStatus == "online" && d.state.sid == null && d.scheduled.subscribe == 2, [d.attrs.healthStatus, d.state, d.scheduled]]
 }
@@ -645,13 +665,43 @@ test("health: back online after a good answer, and live updates are asked for ag
 test("ports: with no port set, a failure moves on to the next port") {
   def d = ready()
   List seen = []
-  5.times { d.poll(); seen << (d.pending[0][1].uri.split(":")[-1] as int); answer(d, 408); d.pending.clear() }
+  5.times { d.poll(); seen << (d.pending[0][1].uri.split(":")[-1] as int); noAnswer(d, "Connection refused"); d.pending.clear() }
   [seen == [49153, 49152, 49154, 49155, 49153], seen]
+}
+
+test("ports: no answer at all (heater off or dropped a request) keeps the port") {
+  def d = ready()
+  List seen = []
+  3.times { d.poll(); seen << (d.pending[0][1].uri.split(":")[-1] as int); noAnswer(d); d.pending.clear() }
+  [seen == [49153, 49153, 49153], seen]
+}
+
+test("transport: a dropped request is retried once, and a good retry counts as no failure") {
+  def d = ready([port: 49153]); d.on(); d.setHeatingSetpoint(68)
+  answer(d, 408, "192.0.2.37:49153 failed to respond")
+  def retry = d.pending.find { it[2].retried }
+  answer(d, 200, setOk)
+  [retry?.get(2)?.step != null && d.state.failures == 0 && !d.state.missed && d.attrs.healthStatus == "online", [retry?.get(2), d.state]]
+}
+
+test("transport: requests ask the heater to close the connection, and steps are a second apart") {
+  def d = ready([port: 49153]); d.setHeaterMode("low"); d.setHeatingSetpoint(66)
+  long t0 = d.now()
+  def first = d.pending[0][1]
+  answer(d, 200, setOk)
+  [first.headers.Connection == "close" && d.now() - t0 >= 1000 && d.pending[0][2].step == [SetTemperature: 66], [first.headers, d.now() - t0, d.pending*.get(2)]]
+}
+
+test("health: replies that arrive together after an outage log back online once") {
+  def d = ready([port: 49153])
+  2.times { d.poll(); noAnswer(d); d.pending.clear() }
+  d.refresh(); d.poll(); answerAll(d)
+  [d.logs.count { it.contains("back online") } == 1, d.logs.findAll { it.contains("online") }]
 }
 
 test("ports: a port set in Preferences is kept") {
   def d = ready([port: 49155]); d.initialize(); d.pending.clear()
-  3.times { d.poll(); answer(d, 408); d.pending.clear() }
+  3.times { d.poll(); noAnswer(d); d.pending.clear() }
   d.poll()
   [d.pending[0][1].uri.endsWith(":49155"), d.pending[0][1].uri]
 }

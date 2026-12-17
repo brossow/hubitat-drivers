@@ -25,6 +25,7 @@ The driver can't do anything about a power cut or someone pressing the heater's 
 - On/off switch, with Off that keeps the heater reachable (see above)
 - Auto-off timer, run by the hub: set it, see the minutes left, cancel it
 - Live updates: the heater tells the hub about changes as they happen, including ones made with the buttons on the heater
+- Overheat protection: a room-temperature limit you choose, enforced in stages
 - Online/offline status, and Wi-Fi signal strength
 
 ## Before you start
@@ -62,6 +63,7 @@ On its first refresh the driver changes the device's **Device Network Id** to th
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
 | `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |
+| `overheatProtection` | normal, setpointLowered, frostProtect, emergency | Which stage of [overheat protection](#overheat-protection) is in effect |
 | `resumedInFrostProtect` | true, false | True when the heater came back from an outage or restart in Frost Protect after it had been heating. See [When the heater comes back](#when-the-heater-comes-back). |
 | `signalStrength` | 0–100 | Wi-Fi signal as the heater reports it; checked every 30 minutes |
 | `supportedThermostatModes`, `supportedThermostatFanModes`, `thermostatFanMode` | | Fixed values the Thermostat capability expects |
@@ -76,7 +78,7 @@ The device's **Data** section also shows the heater's firmware, model, brand and
 | **On** / **Heat** | Turns the heater on in the mode chosen in Preferences (by default, the last heating mode used) |
 | **Off** | Frost Protect by default; a real off only if you've chosen and confirmed that in Preferences. See [Read this first](#read-this-first-off-means-off-line). |
 | **Set Heater Mode** | Frost Protect, High, Low or EcoSmart. There's no Off here on purpose: **Off** is the only way to switch off, so the one safeguard covers everything. (A rule that sends `off` to this command gets the same treatment as **Off**.) |
-| **Set Heating Setpoint** | 40–85 °F (about 4–29 °C), whole degrees. Values outside the range are clamped, with a warning in the log. |
+| **Set Heating Setpoint** | 40–85 °F (about 4–29 °C), whole degrees, and no higher than 2 °F below your room limit. Values outside the range are clamped, with a warning in the log. |
 | **Set Thermostat Mode** | off or heat. Other thermostat modes log a warning and do nothing. |
 | **Set Auto Off Timer** | After 1–1440 minutes, does what Off does. If the heater is off or in Frost Protect, it's turned on first. |
 | **Cancel Auto Off Timer** | Cancels the driver's timer. A timer set on the heater's own buttons can only be cancelled there. |
@@ -104,6 +106,28 @@ The timer runs on the hub, keeps going through Save Preferences and hub restarts
 
 The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `timeRemaining` and logs a warning. It can't cancel it remotely, because the heater's only way to cancel its timer is switching off. Cancel it at the heater.
 
+## Overheat protection
+
+Set **Highest room temperature allowed** in Preferences. If you leave it blank, it's 87 °F (30.5 °C), which leaves the heater's own 85 °F maximum setpoint alone. The driver works in stages, each only if the one before didn't work:
+
+| Stage | When | What the driver does | `overheatProtection` |
+|---|---|---|---|
+| Always | | Keeps the setpoint at least 2 °F below the limit, whoever sets it: a command, the heater's buttons or a toddler. A higher setpoint is set back down, and the log says so. | normal |
+| 1 | The room goes over the limit while the heater is heating | Lowers the setpoint 2 °F more and leaves the mode alone, so the heater keeps heating normally. Once the room is back at or under the limit, this stage ends; the setpoint stays lowered until someone raises it. | setpointLowered |
+| 2 | Still over the limit 30 minutes after stage 1, or the third time over the limit in 24 hours | Switches to Frost Protect, and leaves it there until someone turns heat back on (a command, a rule, or the heater's buttons). | frostProtect |
+| 3 | In Frost Protect from stage 2, the room is still climbing: 3 °F over the limit, or still over it an hour later | Raises an emergency (a loud log warning). Turns the heater fully off only if **Emergency off** is on and confirmed. | emergency |
+
+Stages 1–3 raise a log warning, and `overheatProtection` changes, so a rule can notify you. For example: *when overheatProtection becomes emergency, send me a notification.*
+
+**Emergency off** is off by default. Turning it on shows a confirmation that must be ticked too, because a heater that's fully off is unreachable until someone presses its power button. Without it, an emergency only raises the alert.
+
+What overheat protection can't do:
+
+- **It relies on the heater's own temperature sensor.** If that's what's broken, the driver can't tell. For an independent check, use a separate room sensor and a rule: *if the room is above X, turn the heater off and notify me.*
+- **It only works while the hub can reach the heater.** The heater's built-in overheat and tip-over switches are the real protection.
+- **The weather can set it off.** On a hot day, a heater left in a heating mode can reach stages 1 and 2, which is harmless. If Emergency off is on, it could also reach stage 3 and turn the heater fully off. A heater that's off, or in Frost Protect because you chose it, never starts the stages.
+- **The heater's own continuous Run** (if it has one) counts as a setpoint above any limit and is set back to the capped setpoint. This hasn't been confirmed on a real heater yet.
+
 ## When the heater comes back
 
 ### Commands it missed
@@ -127,6 +151,8 @@ The driver notices a restart when the heater was unreachable for at least one ch
 | Preference | Default | |
 |---|---|---|
 | Heater IP address | | Required |
+| Highest room temperature allowed | 87 °F (30.5 °C) | See [Overheat protection](#overheat-protection). In your hub's units. |
+| Emergency off | off | Needs a second save with the confirmation ticked. Turning it off clears the confirmation. |
 | What Off does | Frost Protect | *Really off* needs a second save with the confirmation ticked. Switching back to Frost Protect clears the confirmation. |
 | Port | blank | Leave blank. The heater listens on one of ports 49152–49155 (usually 49153) and can move after it restarts. The driver finds it. |
 | Switching on (or heat mode) uses | The last heating mode used | Or always High, Low or EcoSmart |

@@ -466,6 +466,155 @@ test("restart: resumedInFrostProtect goes back to false once it leaves Frost Pro
   [d.attrs.resumedInFrostProtect == "false", d.attrs]
 }
 
+// ── Overheat protection (limit 74 °F, so setpoints top out at 72) ──────────
+
+// Answers SetAttributes and drops reads, so a test controls every reading itself
+def setsOnly = { d ->
+  List sent = []; int guard = 0
+  while (d.pending && guard++ < 50) {
+    if (d.pending[0][2].action == "SetAttributes") { def (p, data) = answer(d, 200, setOk); sent << data.step }
+    else d.pending.remove(0)
+  }
+  sent
+}
+def reading = { d, def temp, Map more = [:] -> d.poll(); answer(d, 200, heaterState([Temperature: temp.toString()] + more)); setsOnly(d) }
+def lim74 = { Map more = [:] -> def d = ready([maxRoomTemp: 74] + more, [SetTemperature: "72.0"]); setsOnly(d); d.events.clear(); d.logs.clear(); d }
+def stage = { d -> d.attrs.overheatProtection }
+
+test("overheat cap: a setpoint command above limit - 2 is capped, with a warning") {
+  def d = lim74(); d.setHeatingSetpoint(80)
+  [setsOnly(d) == [[SetTemperature: 72]] && d.logs.any { it.contains("room limit") }, d.logs]
+}
+
+test("overheat cap: a high setpoint from the heater's buttons is set back") {
+  def d = lim74(); List a = reading(d, "66.0", [SetTemperature: "80.0"])
+  List b = reading(d, "66.0", [SetTemperature: "80.0"])     // a minute hasn't passed: not sent twice
+  [a == [[SetTemperature: 72]] && b == [], [a, b]]
+}
+
+test("overheat cap: leaving Frost Protect never restores a setpoint above the cap") {
+  def d = ready([:], [SetTemperature: "80.0"]); setsOnly(d)                 // remembered 80 under the default limit
+  d.settingsMap.maxRoomTemp = 74
+  reading(d, "60.0", [Mode: 1, SetTemperature: "40.0"])
+  d.on()
+  [setsOnly(d) == [[Mode: 2], [SetTemperature: 72]], d.state.comfortF]
+}
+
+test("overheat cap: continuous Run (RunMode 1) is ended by setting the capped setpoint") {
+  def d = lim74(); List a = reading(d, "66.0", [RunMode: 1])
+  [a == [[SetTemperature: 72]] && d.logs.any { it.contains("continuous Run") }, [a, d.logs]]
+}
+
+test("overheat 1: over the limit while heating lowers the setpoint, keeps the mode") {
+  def d = lim74(); List a = reading(d, "75.0", [SetTemperature: "72.0"])
+  [a == [[SetTemperature: 70]] && stage(d) == "setpointLowered" && d.logs.any { it.startsWith("warn") }, [a, d.attrs, d.logs]]
+}
+
+test("overheat 1: back under the limit is normal again; the setpoint stays lowered") {
+  def d = lim74(); reading(d, "75.0", [SetTemperature: "72.0"])
+  List a = reading(d, "73.0", [SetTemperature: "70.0"])
+  [a == [] && stage(d) == "normal" && d.state.comfortF == 70, [a, d.attrs, d.state.comfortF]]
+}
+
+test("overheat 2: still over 30 minutes after lowering means Frost Protect") {
+  def d = lim74(); reading(d, "75.0")
+  d.advance(29 * 60000L); List early = reading(d, "75.0", [SetTemperature: "70.0"])
+  d.advance(2 * 60000L);  List late = reading(d, "75.0", [SetTemperature: "70.0"])
+  [early == [] && late == [[Mode: 1]] && stage(d) == "frostProtect", [early, late, d.attrs]]
+}
+
+test("overheat 2: the third time over the limit in 24 hours goes straight to Frost Protect") {
+  def d = lim74()
+  2.times { reading(d, "75.0"); d.advance(60 * 60000L); reading(d, "72.0", [SetTemperature: "70.0"]); d.advance(60 * 60000L) }
+  List third = reading(d, "75.0", [SetTemperature: "70.0"])
+  [third == [[Mode: 1]] && stage(d) == "frostProtect", [third, d.state.ohTrips]]
+}
+
+test("overheat 2: trips older than 24 hours don't count") {
+  def d = lim74()
+  2.times { reading(d, "75.0"); d.advance(10 * 60000L); reading(d, "72.0", [SetTemperature: "70.0"]) }
+  d.advance(25 * 60 * 60000L)
+  List next = reading(d, "75.0", [SetTemperature: "70.0"])
+  [next == [[SetTemperature: 68]] && stage(d) == "setpointLowered", [next, d.attrs]]
+}
+
+def toStage2 = { d -> reading(d, "75.0"); d.advance(31 * 60000L); reading(d, "75.0", [SetTemperature: "70.0"])
+                 reading(d, "75.0", [Mode: 1, SetTemperature: "40.0"]) }   // first reading in Frost Protect: the baseline
+
+test("overheat 3: still climbing 3 °F over the limit in Frost Protect raises the emergency, alert only by default") {
+  def d = lim74(); toStage2(d)
+  List a = reading(d, "77.0", [Mode: 1, SetTemperature: "40.0"])
+  [a == [] && stage(d) == "emergency" && d.logs.any { it.contains("EMERGENCY") && it.contains("can't turn it fully off") }, [a, d.attrs, d.logs]]
+}
+
+test("overheat 3: with Emergency off on and confirmed, the heater is really turned off") {
+  def d = lim74([emergencyOff: true, emergencyOffConfirmed: true]); toStage2(d)
+  List a = reading(d, "77.0", [Mode: 1, SetTemperature: "40.0"])
+  [a == [[Mode: 0]] && stage(d) == "emergency", [a, d.logs]]
+}
+
+test("overheat 3: Emergency off without the confirmation only alerts") {
+  def d = lim74([emergencyOff: true, emergencyOffConfirmed: false]); toStage2(d)
+  List a = reading(d, "77.0", [Mode: 1, SetTemperature: "40.0"])
+  [a == [] && stage(d) == "emergency", [a, d.logs]]
+}
+
+test("overheat 3: still climbing an hour into Frost Protect, even under +3 °F, is an emergency") {
+  def d = lim74(); toStage2(d)
+  d.advance(30 * 60000L); reading(d, "75.5", [Mode: 1, SetTemperature: "40.0"])
+  boolean notYet = stage(d) == "frostProtect"
+  d.advance(31 * 60000L); reading(d, "76.0", [Mode: 1, SetTemperature: "40.0"])
+  [notYet && stage(d) == "emergency", d.attrs]
+}
+
+test("overheat 3: a room cooling in Frost Protect is no emergency") {
+  def d = lim74(); toStage2(d)
+  d.advance(90 * 60000L); reading(d, "74.5", [Mode: 1, SetTemperature: "40.0"])
+  [stage(d) == "frostProtect", d.attrs]
+}
+
+test("overheat: turning heat back on ends Frost Protect; the trips stay counted") {
+  def d = lim74(); toStage2(d)
+  d.on(); setsOnly(d)
+  boolean cleared = stage(d) == "normal"
+  reading(d, "72.0", [SetTemperature: "70.0"]); d.advance(60 * 60000L)
+  List second = reading(d, "75.0", [SetTemperature: "70.0"])  // second trip today: lower again
+  reading(d, "72.0", [SetTemperature: "68.0"]); d.advance(60 * 60000L)
+  List third = reading(d, "75.0", [SetTemperature: "68.0"])   // third: straight to Frost Protect
+  [cleared && second == [[SetTemperature: 68]] && third == [[Mode: 1]], [d.attrs, second, third]]
+}
+
+test("overheat: turning heat on at the heater's buttons ends Frost Protect too") {
+  def d = lim74(); toStage2(d)
+  reading(d, "73.0", [Mode: 2, SetTemperature: "70.0"])
+  [stage(d) == "normal", d.attrs]
+}
+
+test("overheat: a hot room with the heater off or in Frost Protect raises nothing (summer)") {
+  def d = lim74(); reading(d, "60.0", [Mode: 1, SetTemperature: "40.0"])
+  d.events.clear()
+  3.times { d.advance(60 * 60000L); reading(d, "85.0", [Mode: 1, SetTemperature: "40.0"]) }
+  [stage(d) in [null, "normal"] && !d.events.any { it.name == "overheatProtection" }, d.events]
+}
+
+test("overheat: a °C limit is converted (23.3 °C is 74 °F)") {
+  def d = fresh([maxRoomTemp: 23.3]); d.location.temperatureScale = "C"
+  d.setHeatingSetpoint(30)
+  [setsOnly(d) == [[SetTemperature: 72]], d.logs]
+}
+
+test("preferences: turning Emergency off off withdraws its confirmation") {
+  def d = ready([emergencyOff: false, emergencyOffConfirmed: true]); d.updated()
+  [d.settingsMap.emergencyOffConfirmed == "false", d.settingsMap]
+}
+
+test("celsius heater: setpoints are sent in °C") {
+  def d = fresh(); d.poll(); answerAll(d, [TempUnit: 0, Temperature: "20.0", SetTemperature: "21.0"])
+  d.setHeatingSetpoint(72)
+  Map step = d.pending[0][2].step
+  [d.pending[0][1].body.contains("&lt;value&gt;22&lt;/value&gt;") && step == [SetTemperature: 72], d.pending[0][1].body]
+}
+
 // ── Health and ports ──────────────────────────────────────────────────────
 
 test("health: one failed poll stays online; two go offline") {

@@ -12,6 +12,8 @@ First version.
 - Auto-off timer run by the hub (**Set Auto Off Timer**, **Cancel Auto Off Timer**). It ends in the same Off and never uses the heater's own timer, which always ends in a real off. A timer set on the heater's buttons is shown in `timeRemaining` and warned about.
 - Commands the heater misses while it's unreachable are kept and applied when it's back, the latest of each kind winning; a timer that ends during an outage still gets its Off.
 - `resumedInFrostProtect` and a log warning when the heater comes back from an outage or restart in Frost Protect after it had been heating. The driver leaves it there, and a missed heating command isn't applied then either.
+- Overheat protection, with a room limit you choose (**Highest room temperature allowed**, default 87 °F): the setpoint is kept 2 °F under the limit; over the limit the driver lowers the setpoint, then switches to Frost Protect, then raises an emergency (`overheatProtection`). A real off in an emergency only with **Emergency off** on and confirmed.
+- A heater set to °C gets its setpoints in °C.
 - Live updates through UPnP event subscriptions, plus polling every 1–30 minutes.
 - Finds the heater's port (49152–49155) when it moves.
 - Off-hub tests (`tests/run.sh`), run by GitHub Actions.

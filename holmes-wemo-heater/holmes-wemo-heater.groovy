@@ -45,6 +45,16 @@ import groovy.json.JsonOutput
 @Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
 @Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
+// Overheat protection: see evaluateOverheat()
+@Field static final int    DEFAULT_LIMIT_F = 87  // leaves the heater's own 85 °F maximum setpoint alone
+@Field static final int    HEADROOM_F = 2        // the setpoint stays this far below the room limit
+@Field static final int    LOWER_BY_F = 2        // stage 1 lowers the setpoint this much more
+@Field static final long   STAGE1_WAIT_MS = 30 * 60 * 1000
+@Field static final int    TRIPS_FOR_STAGE2 = 3
+@Field static final long   TRIP_WINDOW_MS = 24 * 60 * 60 * 1000
+@Field static final int    EMERGENCY_OVER_F = 3
+@Field static final long   STAGE2_WAIT_MS = 60 * 60 * 1000
+@Field static final List   OVERHEAT_STAGES = ["normal", "setpointLowered", "frostProtect", "emergency"]
 
 metadata {
     definition(
@@ -64,6 +74,7 @@ metadata {
         attribute "heaterMode",    "enum", ["off", "frostProtect", "high", "low", "ecoSmart"]
         attribute "timeRemaining", "number"   // minutes until an auto-off timer ends (the driver's or the heater's own); 0 = none
         attribute "healthStatus",  "enum", ["online", "offline"]
+        attribute "overheatProtection", "enum", ["normal", "setpointLowered", "frostProtect", "emergency"]
         attribute "resumedInFrostProtect", "enum", ["true", "false"]   // came back from an outage or restart in Frost Protect when it had been heating
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
         attribute "driverVersion", "string"
@@ -89,6 +100,17 @@ metadata {
                   title: "<b>I understand:</b> anything in Hubitat that turns this heater off (a rule, a dashboard, voice control, the timer) " +
                          "will leave it unreachable until someone presses its power button. Until this is on, Off still uses Frost Protect."
         }
+        input "maxRoomTemp", "decimal", title: "Highest room temperature allowed",
+              description: "In your hub's units. Blank means 87 °F (30.5 °C). The setpoint is kept 2 °F (about 1 °C) below this. " +
+                           "If the room still goes over it, the driver lowers the setpoint, then switches to Frost Protect, then raises an emergency.",
+              required: false
+        input "emergencyOff", "bool", defaultValue: false,
+              title: "Emergency off: really turn the heater off if the room keeps getting hotter even in Frost Protect"
+        if (settings?.emergencyOff) {
+            input "emergencyOffConfirmed", "bool", defaultValue: false,
+                  title: "<b>I understand:</b> an emergency off leaves the heater unreachable until someone presses its power button. " +
+                         "On a hot day, weather alone could set it off if the heater was left heating. Until this is on, an emergency only raises the alert."
+        }
         input "onMode", "enum", title: "Switching on (or heat mode) uses",
               options: ["last": "The last heating mode used", "high": "High", "low": "Low", "ecoSmart": "EcoSmart"], defaultValue: "last"
         input "pollMinutes", "enum", title: "Check the heater every",
@@ -110,6 +132,7 @@ def updated() {
     unschedule()
     if (logEnable) runIn(1800, "logsOff")
     if (!useEventsOn()) unsubscribe()
+    if (!settings.emergencyOff && settings.emergencyOffConfirmed) device.updateSetting("emergencyOffConfirmed", [value: "false", type: "bool"])
     if (settings.offAction != "off" && settings.offConfirmed) {
         // Going back to Frost Protect withdraws the confirmation; choosing Really off again asks again
         device.updateSetting("offConfirmed", [value: "false", type: "bool"])
@@ -126,6 +149,7 @@ def initialize() {
     sendIfChanged("supportedThermostatModes", JsonOutput.toJson(["off", "heat"]))
     sendIfChanged("supportedThermostatFanModes", JsonOutput.toJson(["auto"]))
     sendIfChanged("thermostatFanMode", "auto")
+    sendIfChanged("overheatProtection", OVERHEAT_STAGES[(state.ohStage ?: 0) as int])
     state.failures = 0
     state.queue = []
     if (!ip()) {
@@ -206,9 +230,10 @@ def setHeaterMode(mode) {
         log.warn "${device.displayName}: turning the heater fully off. It will drop off Wi-Fi until someone presses its power button."
     }
     logDebug "setHeaterMode ${m}"
+    if (m in HEAT_MODES) resetOverheat("heating was turned back on")
     List steps = [[Mode: code]]
     // Leaving Frost Protect leaves the setpoint at 40 °F; put back the one in use before
-    if (m in HEAT_MODES && currentHeaterMode() == "frostProtect" && state.comfortF) steps << [SetTemperature: state.comfortF]
+    if (m in HEAT_MODES && currentHeaterMode() == "frostProtect" && state.comfortF) steps << [SetTemperature: Math.min(state.comfortF as int, maxSetF())]
     queueSet(steps)
 }
 
@@ -216,8 +241,12 @@ def setHeatingSetpoint(temp) {
     if (temp == null) return
     BigDecimal f = toF(temp as BigDecimal)
     int want = f.setScale(0, BigDecimal.ROUND_HALF_UP) as int
-    int clamped = Math.max(MIN_F, Math.min(MAX_F, want))
-    if (clamped != want) log.warn "${device.displayName}: the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}; using ${fmt(clamped)}"
+    int top = maxSetF()
+    int clamped = Math.max(MIN_F, Math.min(top, want))
+    if (clamped != want) {
+        String why = top < MAX_F ? "your room limit allows a setpoint of at most ${fmt(top)}" : "the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}"
+        log.warn "${device.displayName}: ${why}; using ${fmt(clamped)}"
+    }
     state.comfortF = clamped
     if (currentHeaterMode() == "frostProtect") {
         // Frost Protect has its own fixed setpoint; this one applies when a heating mode is chosen
@@ -319,7 +348,9 @@ private void sendNext() {
     List q = state.queue ?: []
     if (!q) { runIn(2, "poll"); return }
     Map step = q[0]
-    String list = step.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")
+    // Setpoints are kept in °F; a heater set to °C wants °C
+    Map wire = step.collectEntries { k, v -> [k, k == "SetTemperature" && deviceUnit() == "C" ? (((v as BigDecimal) - 32) * 5 / 9).setScale(0, BigDecimal.ROUND_HALF_UP) : v] }
+    String list = wire.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")
     soap("deviceevent", "SetAttributes", "<attributeList>${xmlEscape(list)}</attributeList>", [step: step])
 }
 
@@ -534,6 +565,7 @@ boolean applyAttributes(Map a, String source = "poll") {
         sendIfChanged("thermostatMode", isOff ? "off" : "heat")
         sendIfChanged("switch", isOff ? "off" : "on", "switched ${isOff ? 'off' : 'on'}")
         if (mode in HEAT_MODES) state.lastHeatMode = mode
+        if (mode in HEAT_MODES && prevMode == "frostProtect") resetOverheat("heating was turned back on")
     }
     BigDecimal temp = number(a.Temperature)
     if (temp != null) sendIfChanged("temperature", inHubScale(temp, 1), "temperature is ${fmtDevice(temp)}", scaleUnit())
@@ -558,6 +590,10 @@ boolean applyAttributes(Map a, String source = "poll") {
         showTimeRemaining()
     }
     updateOperatingState(mode ?: prevMode, temp, set)
+    String nowMode = mode ?: prevMode
+    Integer readSetF = set != null ? (deviceToF(set).setScale(0, BigDecimal.ROUND_HALF_UP) as int) : null
+    enforceSetpointCap(nowMode, readSetF, a.RunMode?.toString() == "1")
+    if (temp != null) evaluateOverheat(deviceToF(temp), nowMode, readSetF)
     return frostAfterRestart
 }
 
@@ -585,6 +621,115 @@ private boolean checkRestart(String prevMode, String mode, String source) {
     return false
 }
 
+// ── Overheat protection ───────────────────────────────────────────────────
+//
+// The room must stay at or under the limit in Preferences. In steps, each only if the
+// one before didn't work:
+//   0  the setpoint is kept HEADROOM_F below the limit, whoever sets it (Run, if the heater
+//      reports it, counts as above any limit)
+//   1  room over the limit while heating: lower the setpoint LOWER_BY_F more; keep heating
+//   2  still over the limit STAGE1_WAIT_MS later, or the TRIPS_FOR_STAGE2th time over the
+//      limit in TRIP_WINDOW_MS: Frost Protect, until someone turns heat back on
+//   3  in Frost Protect from step 2 and the room is still climbing (EMERGENCY_OVER_F over the
+//      limit, or still over it STAGE2_WAIT_MS later): alert; really off only if Emergency
+//      off is on and confirmed
+// All of it runs on the heater's own temperature reading, so it can't catch a broken
+// sensor, and only while the hub can reach the heater.
+
+private int limitF() {
+    def v = settings.maxRoomTemp
+    if (v == null || v.toString().trim() == "") return DEFAULT_LIMIT_F
+    toF(v as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP) as int
+}
+
+private int maxSetF() { Math.max(MIN_F, Math.min(MAX_F, limitF() - HEADROOM_F)) }
+
+private boolean emergencyOffOn() { settings.emergencyOff == true && settings.emergencyOffConfirmed == true }
+
+private void enforceSetpointCap(String mode, Integer setF, boolean running) {
+    if (!(mode in HEAT_MODES)) return
+    int top = maxSetF()
+    if (state.comfortF != null && (state.comfortF as int) > top) state.comfortF = top
+    if ((setF == null || setF <= top) && !running) return
+    if (now() - ((state.capSentAt ?: 0L) as long) < 60000L) return   // already on its way
+    state.capSentAt = now()
+    log.warn "${device.displayName}: " + (running ? "the heater is in continuous Run" : "the setpoint ${fmt(setF)} is above") +
+             " the most your room limit allows; setting it to ${fmt(top)}"
+    queueSet([[SetTemperature: top]])
+}
+
+private void evaluateOverheat(BigDecimal tempF, String mode, Integer setF) {
+    int lim = limitF()
+    int stage = (state.ohStage ?: 0) as int
+    long t = now()
+    boolean over = tempF > lim
+    if (!over) {
+        state.remove("ohOverSince")
+        if (stage == 1) setOverheatStage(0, "room is back at or under ${fmt(lim)}; the lowered setpoint stays")
+        return
+    }
+    boolean newTrip = !state.ohOverSince
+    if (newTrip) {
+        state.ohOverSince = t
+        List trips = ((state.ohTrips ?: []) as List).findAll { t - (it as long) < TRIP_WINDOW_MS } + [t]
+        state.ohTrips = trips
+    }
+    if (stage == 0 && mode in HEAT_MODES) {
+        if (((state.ohTrips ?: []) as List).size() >= TRIPS_FOR_STAGE2) toFrost("the room has gone over ${fmt(lim)} ${TRIPS_FOR_STAGE2} times in 24 hours")
+        else lowerSetpoint(lim, setF)
+    } else if (stage == 1 && !(mode in HEAT_MODES)) {
+        setOverheatStage(0, "the heater isn't heating any more")
+    } else if (stage == 1 && t - ((state.ohStageAt ?: t) as long) >= STAGE1_WAIT_MS) {
+        toFrost("the room is still over ${fmt(lim)} 30 minutes after the setpoint was lowered")
+    } else if (stage == 2 && mode == "frostProtect") {
+        // The first reading in Frost Protect is the baseline for "still climbing"
+        if (state.ohStageTempF == null) { state.ohStageTempF = tempF; return }
+        BigDecimal startF = (state.ohStageTempF ?: tempF) as BigDecimal
+        boolean climbing = tempF > startF
+        if (climbing && (tempF >= lim + EMERGENCY_OVER_F || t - ((state.ohStageAt ?: t) as long) >= STAGE2_WAIT_MS)) emergency(tempF, lim)
+    }
+}
+
+private void lowerSetpoint(int lim, Integer setF) {
+    int target = Math.max(MIN_F, Math.min(setF ?: maxSetF(), maxSetF()) - LOWER_BY_F)
+    state.comfortF = target
+    setOverheatStage(1, "the room went over ${fmt(lim)}; setpoint lowered to ${fmt(target)}")
+    queueSet([[SetTemperature: target]])
+}
+
+private void toFrost(String why) {
+    setOverheatStage(2, "${why}; switching to Frost Protect until someone turns heat back on")
+    state.modeSetAt = now()
+    queueSet([[Mode: modeCode("frostProtect")]])
+}
+
+private void emergency(BigDecimal tempF, int lim) {
+    String what = "the room is at ${fmt(tempF.setScale(0, BigDecimal.ROUND_HALF_UP) as int)} and still climbing in Frost Protect (limit ${fmt(lim)})"
+    if (emergencyOffOn()) {
+        setOverheatStage(3, "EMERGENCY: ${what}; turning the heater fully off. It will drop off Wi-Fi until someone presses its power button.")
+        queueSet([[Mode: 0]])
+    } else {
+        setOverheatStage(3, "EMERGENCY: ${what}. Check the heater now. (Emergency off isn't on, so the driver can't turn it fully off.)")
+    }
+}
+
+private void setOverheatStage(int stage, String why) {
+    int before = (state.ohStage ?: 0) as int
+    state.ohStage = stage
+    state.ohStageAt = now()
+    if (stage == 2) state.ohStageTempF = null
+    if (stage > before) log.warn "${device.displayName}: overheat protection: ${why}"
+    else logInfo "overheat protection: ${why}"
+    sendEvent(name: "overheatProtection", value: OVERHEAT_STAGES[stage], isStateChange: stage > before,
+              descriptionText: "${device.displayName} overheat protection: ${why}")
+}
+
+// Someone turned heat back on (a command, or the heater's own buttons): stages 2 and 3 end.
+// The trips stay counted, so a heater that keeps overheating goes back to Frost Protect quickly.
+private void resetOverheat(String why) {
+    if (((state.ohStage ?: 0) as int) >= 2) setOverheatStage(0, why)
+}
+
 // Commands the heater missed while it was unreachable, applied once it answers again and
 // its current state is known. The latest of each wins, so a later Off beats an earlier On.
 // One exception: if it came back in Frost Protect on its own, a missed heating command
@@ -607,7 +752,7 @@ private void catchUp(boolean frostAfterRestart) {
     if (want && want != currentHeaterMode()) steps << [Mode: wantCode]
     if (setF != null) {
         if (endMode == "frostProtect") state.comfortF = setF
-        else if (setF != state.lastSetF) steps << [SetTemperature: setF]
+        else if (Math.min(setF, maxSetF()) != state.lastSetF) steps << [SetTemperature: Math.min(setF, maxSetF())]
     }
     if (!steps) return
     logInfo "applying what it missed while unreachable: ${steps}"

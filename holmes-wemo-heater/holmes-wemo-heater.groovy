@@ -44,6 +44,7 @@ import groovy.json.JsonOutput
 @Field static final int    SUB_SECS = 1800       // event subscription length we ask for
 @Field static final int    OFFLINE_AFTER = 2     // failed polls in a row before "offline"
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
+@Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
 
 metadata {
     definition(
@@ -63,6 +64,7 @@ metadata {
         attribute "heaterMode",    "enum", ["off", "frostProtect", "high", "low", "ecoSmart"]
         attribute "timeRemaining", "number"   // minutes until an auto-off timer ends (the driver's or the heater's own); 0 = none
         attribute "healthStatus",  "enum", ["online", "offline"]
+        attribute "resumedInFrostProtect", "enum", ["true", "false"]   // came back from an outage or restart in Frost Protect when it had been heating
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
         attribute "driverVersion", "string"
 
@@ -345,17 +347,27 @@ def soapResponse(resp, Map data) {
         logDebug "${data.action} response unreadable: ${e.message}"
     }
     if (text == null) {
-        failed(data, status ? "HTTP ${status}" : (safeError(resp) ?: "no answer"))
+        // The hub reports a timeout or refused connection as 408; any other status is the heater answering "no"
+        if (status && status != 408) refused(data, status)
+        else failed(data, safeError(resp) ?: "no answer")
         return
     }
     succeeded()
     switch (data.action) {
         case "GetAttributes":
-            applyAttributes(attributesFrom(text))
+            boolean frostAfterRestart = applyAttributes(attributesFrom(text), "poll")
+            catchUp(frostAfterRestart)
             break
         case "SetAttributes":
             List q = state.queue ?: []
             if (q) state.queue = q.drop(1)
+            Map step = (data.step ?: [:]) as Map
+            if (step.containsKey("Mode")) state.modeSetAt = now()
+            // A newer command got through: what it set is no longer missed
+            if (state.missed) {
+                Map left = (state.missed as Map).findAll { k, v -> !step.containsKey(k) }
+                if (left) state.missed = left else state.remove("missed")
+            }
             sendNext()
             break
         case "GetSignalStrength":
@@ -369,12 +381,27 @@ def soapResponse(resp, Map data) {
     }
 }
 
+// The heater answered but turned the request down. It's reachable, so this isn't kept for later.
+private void refused(Map data, int status) {
+    if (data.action == "SetAttributes") {
+        log.warn "${device.displayName}: the heater refused ${data.step} (HTTP ${status})"
+        state.queue = []
+    } else {
+        logDebug "${data.action} refused: HTTP ${status}"
+    }
+}
+
 private void failed(Map data, String why) {
     int n = ((state.failures ?: 0) as int) + 1
     state.failures = n
+    if (!state.outageSince) state.outageSince = now()
     if (data.action == "SetAttributes") {
-        log.warn "${device.displayName}: the heater didn't take ${data.step} (${why})"
+        // Keep what was asked for (the latest of each) and apply it when the heater answers again
+        Map missed = (state.missed ?: [:]) as Map
+        ([data.step] + ((state.queue ?: []) as List).drop(1)).each { if (it) missed.putAll(it as Map) }
+        state.missed = missed
         state.queue = []
+        log.warn "${device.displayName}: the heater didn't answer (${why}). It will get ${missed} when it's back."
     } else {
         logDebug "${data.action} failed: ${why}"
     }
@@ -398,6 +425,12 @@ private void failed(Map data, String why) {
 
 private void succeeded() {
     state.failures = 0
+    if (state.outageSince) {
+        // It was unreachable for a while; the next mode reading says whether it restarted into Frost Protect
+        state.remove("outageSince")
+        state.cameBack = true
+        if (state.missed) runIn(1, "poll")
+    }
     if (device.currentValue("healthStatus") != "online") {
         boolean wasOffline = device.currentValue("healthStatus") == "offline"
         sendIfChanged("healthStatus", "online")
@@ -451,6 +484,8 @@ def subscribeResponse(resp) {
         // The heater no longer knows our subscription (it restarted): ask for a new one
         logDebug "renewal refused (HTTP ${status}); subscribing again"
         state.remove("sid")
+        state.cameBack = true
+        runIn(1, "poll")
         runIn(2, "subscribe")
     }
 }
@@ -472,8 +507,9 @@ def parse(String description) {
     Map attrs = attributesFrom(body)
     if (attrs) {
         logDebug "event ${attrs}"
+        state.eventsSeen = true
         succeeded()
-        applyAttributes(attrs)
+        applyAttributes(attrs, "event")
     } else {
         // Some other notification (e.g. basicevent); read the full state instead
         logDebug "event without attributes; checking the heater"
@@ -483,12 +519,15 @@ def parse(String description) {
 
 // ── Heater state into attributes ──────────────────────────────────────────
 
-void applyAttributes(Map a) {
-    if (!a) return
+// Returns true when the heater turned out to have come back in Frost Protect on its own
+boolean applyAttributes(Map a, String source = "poll") {
+    if (!a) return false
     if (a.TempUnit != null) state.unit = a.TempUnit == "0" ? "C" : "F"
     String prevMode = currentHeaterMode()
     String mode = a.Mode?.isInteger() ? MODE_NAMES[a.Mode as int] : null
+    boolean frostAfterRestart = false
     if (mode) {
+        frostAfterRestart = checkRestart(prevMode, mode, source)
         sendIfChanged("heaterMode", mode, "heater mode is ${mode}")
         // With Off set to Frost Protect, Frost Protect is what "off" looks like
         boolean isOff = mode in offModes()
@@ -504,6 +543,7 @@ void applyAttributes(Map a) {
         sendIfChanged("heatingSetpoint", shown, "heating setpoint is ${fmtDevice(set)}", scaleUnit())
         sendIfChanged("thermostatSetpoint", shown, null, scaleUnit())
         int setF = deviceToF(set).setScale(0, BigDecimal.ROUND_HALF_UP) as int
+        state.lastSetF = setF
         // Remember the setpoint the heater was really heating to, not Frost Protect's 40
         String m = mode ?: prevMode
         if (m in HEAT_MODES && !(prevMode == "frostProtect" && setF == FROST_F)) state.comfortF = setF
@@ -518,6 +558,60 @@ void applyAttributes(Map a) {
         showTimeRemaining()
     }
     updateOperatingState(mode ?: prevMode, temp, set)
+    return frostAfterRestart
+}
+
+// The heater usually comes back from a power cut or restart in the mode it was in, but
+// sometimes in Frost Protect. A room someone is counting on being warm then isn't. Say
+// so (resumedInFrostProtect, and the log) and leave it there: turning heat back on after
+// a restart nobody explained is for the user to decide, with a rule if they want it.
+//
+// Signs it restarted: it was unreachable for a while, its event subscription was gone, or
+// (once events are known to work) a mode change turned up in a poll with no event for it.
+private boolean checkRestart(String prevMode, String mode, String source) {
+    boolean cameBack = state.cameBack == true
+    if (cameBack) state.remove("cameBack")
+    if (!cameBack && source == "poll" && mode != prevMode && useEventsOn() && state.sid && state.eventsSeen &&
+        now() - ((state.modeSetAt ?: 0L) as long) > OWN_CHANGE_MS) cameBack = true
+    boolean asked = ((state.missed ?: [:]) as Map).Mode?.toString() == "1" || now() - ((state.modeSetAt ?: 0L) as long) <= OWN_CHANGE_MS
+    if (cameBack && mode == "frostProtect" && prevMode in HEAT_MODES && !asked) {
+        log.warn "${device.displayName}: the heater came back in Frost Protect after being in ${prevMode}. It sometimes does that after " +
+                 "a power cut or restart. It's left in Frost Protect; turn it back on if the room should be warm."
+        sendEvent(name: "resumedInFrostProtect", value: "true", isStateChange: true,
+                  descriptionText: "${device.displayName} came back in Frost Protect (it had been in ${prevMode})")
+        return true
+    }
+    if (mode != "frostProtect") sendIfChanged("resumedInFrostProtect", "false")
+    return false
+}
+
+// Commands the heater missed while it was unreachable, applied once it answers again and
+// its current state is known. The latest of each wins, so a later Off beats an earlier On.
+// One exception: if it came back in Frost Protect on its own, a missed heating command
+// isn't applied, for the same reason the driver doesn't undo that fallback.
+private void catchUp(boolean frostAfterRestart) {
+    Map miss = (state.missed ?: [:]) as Map
+    if (!miss) return
+    state.remove("missed")
+    Integer wantCode = miss.Mode != null ? (miss.Mode as Integer) : null
+    String want = wantCode != null ? MODE_NAMES[wantCode] : null
+    Integer setF = miss.SetTemperature != null ? (miss.SetTemperature as Integer) : null
+    if (want in HEAT_MODES && frostAfterRestart) {
+        log.warn "${device.displayName}: while it was unreachable it missed a command to switch to ${want}. That wasn't applied, " +
+                 "because it came back in Frost Protect after a restart."
+        if (setF != null) state.comfortF = setF
+        return
+    }
+    String endMode = want ?: currentHeaterMode()
+    List steps = []
+    if (want && want != currentHeaterMode()) steps << [Mode: wantCode]
+    if (setF != null) {
+        if (endMode == "frostProtect") state.comfortF = setF
+        else if (setF != state.lastSetF) steps << [SetTemperature: setF]
+    }
+    if (!steps) return
+    logInfo "applying what it missed while unreachable: ${steps}"
+    queueSet(steps)
 }
 
 // Heating while a heating mode is on and the room is below the setpoint. The heater

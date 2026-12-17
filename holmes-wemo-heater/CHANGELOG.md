@@ -10,6 +10,8 @@ First version.
 - Leaving Frost Protect puts back the setpoint in use before it.
 - **Off keeps the heater reachable.** A heater that's really off turns off its Wi-Fi until someone presses its power button, so Off means Frost Protect unless *Really off* is chosen and confirmed under **What Off does** in Preferences.
 - Auto-off timer run by the hub (**Set Auto Off Timer**, **Cancel Auto Off Timer**). It ends in the same Off and never uses the heater's own timer, which always ends in a real off. A timer set on the heater's buttons is shown in `timeRemaining` and warned about.
+- Commands the heater misses while it's unreachable are kept and applied when it's back, the latest of each kind winning; a timer that ends during an outage still gets its Off.
+- `resumedInFrostProtect` and a log warning when the heater comes back from an outage or restart in Frost Protect after it had been heating. The driver leaves it there, and a missed heating command isn't applied then either.
 - Live updates through UPnP event subscriptions, plus polling every 1–30 minutes.
 - Finds the heater's port (49152–49155) when it moves.
 - Off-hub tests (`tests/run.sh`), run by GitHub Actions.

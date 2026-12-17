@@ -62,6 +62,7 @@ On its first refresh the driver changes the device's **Device Network Id** to th
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
 | `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |
+| `resumedInFrostProtect` | true, false | True when the heater came back from an outage or restart in Frost Protect after it had been heating. See [When the heater comes back](#when-the-heater-comes-back). |
 | `signalStrength` | 0–100 | Wi-Fi signal as the heater reports it; checked every 30 minutes |
 | `supportedThermostatModes`, `supportedThermostatFanModes`, `thermostatFanMode` | | Fixed values the Thermostat capability expects |
 | `driverVersion` | | This driver's version |
@@ -89,6 +90,10 @@ Frost Protect keeps the room at 40 °F (4 °C). The heater sets this itself, and
 
 A setpoint sent while the heater is in Frost Protect is saved for later and used when the heater goes back to a heating mode.
 
+### Schedules: set heat mode, not just the setpoint
+
+While the heater is off (or in Frost Protect, when that's what Off means), a new setpoint is saved but doesn't make it heat. A schedule that only changes the setpoint, such as "70 °F at 4 PM", won't warm the room if the heater is off at the time. Have the schedule (Thermostat Scheduler, a rule) set the mode to heat or turn the switch on too.
+
 ### EcoSmart
 
 In EcoSmart the heater chooses between High and Low itself to hold the setpoint.
@@ -98,6 +103,24 @@ In EcoSmart the heater chooses between High and Low itself to hold the setpoint.
 The timer runs on the hub, keeps going through Save Preferences and hub restarts, and counts down in `timeRemaining` once a minute. When it ends it does what Off does, so by default the heater goes to Frost Protect and stays reachable.
 
 The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `timeRemaining` and logs a warning. It can't cancel it remotely, because the heater's only way to cancel its timer is switching off. Cancel it at the heater.
+
+## When the heater comes back
+
+### Commands it missed
+
+If the heater can't be reached when a command is sent (its Wi-Fi dropped, or the hub's network is down), the driver keeps the command and sends it once the heater answers again. If several commands are missed, the latest of each kind wins: a schedule's 4 PM *heat* followed by an 11 PM *off* means the heater gets *off*. This includes the auto-off timer: if it ends while the heater is unreachable, the heater still gets its Off when it's back.
+
+Missed commands are kept however long the heater is away. While it's unreachable, the heater carries on in whatever mode it was in, with its own thermostat working as usual. The log says when a command is kept and when it's applied.
+
+### Back in Frost Protect
+
+The heater usually comes back from a power cut or restart in the mode it was in, but sometimes in Frost Protect. The room then only gets heated if it drops below 40 °F.
+
+The driver doesn't switch it back to heating by itself, because it can't tell a power cut from someone unplugging the heater on purpose. It does tell you: `resumedInFrostProtect` becomes `true`, and the log has a warning. A heating command missed during the outage isn't applied in that case either.
+
+If you're counting on a warm room, use a rule. For example: *when resumedInFrostProtect becomes true, send me a notification* or *turn the heater on*. `resumedInFrostProtect` goes back to `false` once the heater leaves Frost Protect.
+
+The driver notices a restart when the heater was unreachable for at least one check, or when the heater has forgotten the hub's live-updates subscription (checked every 25 minutes). Once live updates are known to work, it also notices when Frost Protect turns up in a check with no live update about it. A very short power blip can take up to about 25 minutes to show up, or longer if live updates don't reach the hub.
 
 ## Preferences
 

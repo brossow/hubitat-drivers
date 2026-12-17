@@ -285,10 +285,10 @@ test("setAttributes: steps go one at a time, each after the last is answered") {
   [out == 1 && drainSets(d) == [[Mode: 3], [SetTemperature: 66]], [out, d.pending]]
 }
 
-test("setAttributes: a refused step drops the rest and warns") {
+test("setAttributes: a step the heater refuses drops the rest, warns, and isn't retried") {
   def d = ready([port: 49153]); d.setHeaterMode("low"); d.setHeatingSetpoint(66)
   answer(d, 500)
-  [d.pending.isEmpty() && d.state.queue == [] && d.logs.any { it.contains("didn't take") }, [d.pending, d.logs]]
+  [d.pending.isEmpty() && d.state.queue == [] && !d.state.missed && d.logs.any { it.contains("refused") }, [d.pending, d.logs, d.state.missed]]
 }
 
 test("setAttributes: a fresh read follows the last step") {
@@ -374,6 +374,96 @@ test("timer: survives Save Preferences, and one that ended meanwhile finishes") 
   def again = d.scheduled.timerDone
   d.advance(30 * 60000L); d.initialize()
   [again == 1200 && d.pending.any { it[2].step == [Mode: 1] } && d.state.timerEndsAt == null, [again, d.pending*.get(2)]]
+}
+
+// ── Missed commands and restarts ───────────────────────────────────────────
+
+def outage = { d -> 2.times { d.poll(); answer(d, 408); d.pending.clear() } }
+def failSet = { d -> while (d.pending) { def a = d.pending[0][2].action; answer(d, 408); if (a != "SetAttributes") break } ; d.pending.clear() }
+
+test("catch-up: a heat command missed while unreachable is applied when it's back") {
+  def d = ready(); d.off(); drainSets(d); d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  outage(d); d.on(); failSet(d)
+  d.poll(); answer(d, 200, heaterState([Mode: 1, SetTemperature: "40.0"]))
+  [drainSets(d) == [[Mode: 2], [SetTemperature: 70]] && !d.state.missed, [d.state.missed, d.logs]]
+}
+
+test("catch-up: a timer that ended while unreachable still gets its Off") {
+  def d = ready(); d.setAutoOffTimer(1); outage(d); d.advance(60000L); d.timerDone(); failSet(d)
+  d.poll(); answer(d, 200, heaterState())
+  [drainSets(d) == [[Mode: 1]], d.logs]
+}
+
+test("catch-up: the latest command wins (On then Off while unreachable means Off)") {
+  def d = ready([port: 49153]); outage(d); d.setHeaterMode("low"); failSet(d); d.off(); failSet(d)
+  d.poll(); answer(d, 200, heaterState())
+  [drainSets(d) == [[Mode: 1]], d.state]
+}
+
+test("catch-up: a missed setpoint is applied") {
+  def d = ready(); outage(d); d.setHeatingSetpoint(74); failSet(d)
+  d.poll(); answer(d, 200, heaterState())
+  [drainSets(d) == [[SetTemperature: 74]], d.state]
+}
+
+test("catch-up: a later command that gets through replaces the missed one") {
+  def d = ready(); outage(d); d.setHeaterMode("low"); failSet(d)
+  d.setHeaterMode("ecoSmart"); drainSets(d)            // the heater is back and takes this one
+  d.poll(); answer(d, 200, heaterState([Mode: 4]))
+  [d.pending.isEmpty() && !d.state.missed, [d.pending, d.state.missed]]
+}
+
+test("restart: back in Frost Protect after heating raises resumedInFrostProtect and a warning, and stays put") {
+  def d = ready(); outage(d)
+  d.poll(); answer(d, 200, heaterState([Mode: 1, SetTemperature: "40.0"]))
+  def ev = d.events.find { it.name == "resumedInFrostProtect" }
+  [ev?.value == "true" && ev.isStateChange && d.attrs.heaterMode == "frostProtect" && d.pending.isEmpty() &&
+   d.logs.any { it.startsWith("warn") && it.contains("came back in Frost Protect") }, [ev, d.pending, d.logs]]
+}
+
+test("restart: a missed heating command isn't applied after a restart into Frost Protect") {
+  def d = ready(); outage(d); d.setHeatingSetpoint(72); failSet(d); d.setHeaterMode("low"); failSet(d)
+  d.poll(); answer(d, 200, heaterState([Mode: 1, SetTemperature: "40.0"]))
+  [d.pending.isEmpty() && !d.state.missed && d.state.comfortF == 72 && d.logs.any { it.contains("wasn't applied") }, [d.pending, d.state]]
+}
+
+test("restart: back in the same mode raises nothing") {
+  def d = ready(); outage(d); d.poll(); answer(d, 200, heaterState())
+  [!named(d, "resumedInFrostProtect").contains("true"), d.events]
+}
+
+test("restart: our own Frost Protect command isn't mistaken for one") {
+  def d = ready(); d.state.eventsSeen = true; d.state.sid = "uuid:x"
+  d.setHeaterMode("frostProtect"); drainSets(d)
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [!named(d, "resumedInFrostProtect").contains("true"), d.events]
+}
+
+test("restart: with events working, Frost Protect showing up in a poll with no event counts") {
+  def d = ready(); d.state.eventsSeen = true; d.state.sid = "uuid:x"
+  d.advance(10 * 60000L)
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [named(d, "resumedInFrostProtect") == ["true"], d.events]
+}
+
+test("restart: without events known to work, a poll change alone doesn't count (could be the buttons)") {
+  def d = ready(); d.advance(10 * 60000L)
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [!named(d, "resumedInFrostProtect").contains("true"), d.events]
+}
+
+test("restart: a refused subscription renewal counts") {
+  def d = ready(); d.state.sid = "uuid:old"
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 412, headers: [:]])))
+  boolean polls = d.scheduled.poll == 1
+  d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
+  [polls && named(d, "resumedInFrostProtect") == ["true"], d.events]
+}
+
+test("restart: resumedInFrostProtect goes back to false once it leaves Frost Protect") {
+  def d = ready(); outage(d); d.poll(); answer(d, 200, heaterState([Mode: 1, SetTemperature: "40.0"]))
+  d.on(); drainSets(d); d.poll(); answerAll(d)
+  [d.attrs.resumedInFrostProtect == "false", d.attrs]
 }
 
 // ── Health and ports ──────────────────────────────────────────────────────

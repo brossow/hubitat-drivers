@@ -66,8 +66,10 @@ metadata {
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
         attribute "driverVersion", "string"
 
-        command "setHeaterMode", [[name: "mode*", type: "ENUM", constraints: ["off", "frostProtect", "high", "low", "ecoSmart"],
-                                   description: "Frost Protect holds the room at 40 °F; EcoSmart lets the heater choose High or Low"]]
+        // No "off" here on purpose: Off (the Switch/Thermostat command) is the one way to switch
+        // off, and it's Frost Protect unless Really off is chosen and confirmed in Preferences
+        command "setHeaterMode", [[name: "mode*", type: "ENUM", constraints: ["frostProtect", "high", "low", "ecoSmart"],
+                                   description: "Frost Protect holds the room at 40 °F; EcoSmart lets the heater choose High or Low. To switch off, use Off."]]
         command "setAutoOffTimer", [[name: "minutes*", type: "NUMBER", description: "After this many minutes (1–1440), do what Off does (see Preferences). Turns the heater on if it's off."]]
         command "cancelAutoOffTimer"
     }
@@ -191,7 +193,7 @@ def setHeaterMode(mode) {
     String m = mode?.toString()
     Integer code = MODE_NAMES.find { k, v -> v == m }?.key
     if (code == null) {
-        log.warn "${device.displayName}: unknown heater mode '${mode}' (off, frostProtect, high, low, ecoSmart)"
+        log.warn "${device.displayName}: unknown heater mode '${mode}' (frostProtect, high, low, ecoSmart; or use Off)"
         return
     }
     if (m == "off" && !reallyOff()) {

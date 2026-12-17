@@ -10,7 +10,7 @@ Holmes and Wemo are trademarks of their owners. This driver isn't made or endors
 
 **When one of these heaters turns off, its Wi-Fi turns off too**, about a minute later. After that nothing on the network can reach it, and only the power button on the heater turns it back on. That happens however it's switched off: from its own buttons, when its own timer runs out, or by a remote command.
 
-So this driver doesn't turn the heater fully off unless you've told it to:
+So this driver doesn't turn the heater fully off unless you've told it to, and nothing on the device's Commands tab can do it by default:
 
 - **By default, Off puts the heater in Frost Protect.** It stays on Wi-Fi and only heats if the room drops below 40 °F (4 °C). The device shows `switch` off and `thermostatMode` off, so dashboards, rules and voice assistants treat it as off.
 - **To have Off really turn the heater off**, choose *Really off* under **What Off does** in Preferences, save, then tick the confirmation that appears and save again. Only do this if someone will always be around to press the power button.
@@ -74,7 +74,7 @@ The device's **Data** section also shows the heater's firmware, model, brand and
 |---|---|
 | **On** / **Heat** | Turns the heater on in the mode chosen in Preferences (by default, the last heating mode used) |
 | **Off** | Frost Protect by default; a real off only if you've chosen and confirmed that in Preferences. See [Read this first](#read-this-first-off-means-off-line). |
-| **Set Heater Mode** | Off, Frost Protect, High, Low or EcoSmart. *Off* follows the same rule as the Off command. |
+| **Set Heater Mode** | Frost Protect, High, Low or EcoSmart. There's no Off here on purpose: **Off** is the only way to switch off, so the one safeguard covers everything. (A rule that sends `off` to this command gets the same treatment as **Off**.) |
 | **Set Heating Setpoint** | 40–85 °F (about 4–29 °C), whole degrees. Values outside the range are clamped, with a warning in the log. |
 | **Set Thermostat Mode** | off or heat. Other thermostat modes log a warning and do nothing. |
 | **Set Auto Off Timer** | After 1–1440 minutes, does what Off does. If the heater is off or in Frost Protect, it's turned on first. |

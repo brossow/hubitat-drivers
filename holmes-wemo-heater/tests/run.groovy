@@ -200,6 +200,12 @@ test("off: Really off chosen but not confirmed still goes to Frost Protect") {
   [a == [[Mode: 1]] && b == [[Mode: 1]], [a, b]]
 }
 
+test("commands: Set Heater Mode doesn't offer off; Off is the only way") {
+  String src = driverFile.text
+  String line = src.readLines().find { it.contains('command "setHeaterMode"') }
+  [line != null && !line.contains('"off"') && line.contains('"frostProtect"'), line]
+}
+
 test("off: Really off chosen and confirmed sends Mode 0, with a warning") {
   def d = ready([offAction: "off", offConfirmed: true]); d.off()
   [drainSets(d) == [[Mode: 0]] && d.logs.any { it.startsWith("warn") && it.contains("power button") }, d.logs]

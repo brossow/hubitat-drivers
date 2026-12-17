@@ -112,7 +112,7 @@ Set **Highest room temperature allowed** in Preferences. If you leave it blank, 
 
 | Stage | When | What the driver does | `overheatProtection` |
 |---|---|---|---|
-| Always | | Keeps the setpoint at least 2 °F below the limit, whoever sets it: a command, the heater's buttons or a toddler. A higher setpoint is set back down, and the log says so. | normal |
+| Always | | Keeps the setpoint at least 2 °F below the limit, whoever sets it: a command, the heater's buttons or a toddler. A higher setpoint is set back down, and the log says so and how to allow higher. To go higher for a while, raise the limit in Preferences, then lower it again afterwards. There's deliberately no override from the heater's buttons: pressing up twice is just what a toddler does. | normal |
 | 1 | The room goes over the limit while the heater is heating | Lowers the setpoint 2 °F more and leaves the mode alone, so the heater keeps heating normally. Once the room is back at or under the limit, this stage ends; the setpoint stays lowered until someone raises it. | setpointLowered |
 | 2 | Still over the limit 30 minutes after stage 1, or the third time over the limit in 24 hours | Switches to Frost Protect, and leaves it there until someone turns heat back on (a command, a rule, or the heater's buttons). | frostProtect |
 | 3 | In Frost Protect from stage 2, the room is still climbing: 3 °F over the limit, or still over it an hour later | Raises an emergency (a loud log warning). Turns the heater fully off only if **Emergency off** is on and confirmed. | emergency |

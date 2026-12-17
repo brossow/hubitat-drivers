@@ -483,13 +483,13 @@ def stage = { d -> d.attrs.overheatProtection }
 
 test("overheat cap: a setpoint command above limit - 2 is capped, with a warning") {
   def d = lim74(); d.setHeatingSetpoint(80)
-  [setsOnly(d) == [[SetTemperature: 72]] && d.logs.any { it.contains("room limit") }, d.logs]
+  [setsOnly(d) == [[SetTemperature: 72]] && d.logs.any { it.contains("above what your room limit allows; set to 72°F. To allow higher, raise Highest room temperature allowed") }, d.logs]
 }
 
 test("overheat cap: a high setpoint from the heater's buttons is set back") {
   def d = lim74(); List a = reading(d, "66.0", [SetTemperature: "80.0"])
   List b = reading(d, "66.0", [SetTemperature: "80.0"])     // a minute hasn't passed: not sent twice
-  [a == [[SetTemperature: 72]] && b == [], [a, b]]
+  [a == [[SetTemperature: 72]] && b == [] && d.logs.any { it.contains("setpoint 80°F is above what your room limit allows") && it.contains("raise Highest room temperature allowed") }, [a, b, d.logs]]
 }
 
 test("overheat cap: leaving Frost Protect never restores a setpoint above the cap") {

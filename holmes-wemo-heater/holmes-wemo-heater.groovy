@@ -244,8 +244,10 @@ def setHeatingSetpoint(temp) {
     int top = maxSetF()
     int clamped = Math.max(MIN_F, Math.min(top, want))
     if (clamped != want) {
-        String why = top < MAX_F ? "your room limit allows a setpoint of at most ${fmt(top)}" : "the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}"
-        log.warn "${device.displayName}: ${why}; using ${fmt(clamped)}"
+        String why = top < MAX_F && want > top ?
+            "setpoint ${fmt(want)} is above what your room limit allows; set to ${fmt(clamped)}. To allow higher, raise Highest room temperature allowed in Preferences." :
+            "the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}; using ${fmt(clamped)}"
+        log.warn "${device.displayName}: ${why}"
     }
     state.comfortF = clamped
     if (currentHeaterMode() == "frostProtect") {
@@ -653,8 +655,8 @@ private void enforceSetpointCap(String mode, Integer setF, boolean running) {
     if ((setF == null || setF <= top) && !running) return
     if (now() - ((state.capSentAt ?: 0L) as long) < 60000L) return   // already on its way
     state.capSentAt = now()
-    log.warn "${device.displayName}: " + (running ? "the heater is in continuous Run" : "the setpoint ${fmt(setF)} is above") +
-             " the most your room limit allows; setting it to ${fmt(top)}"
+    log.warn "${device.displayName}: " + (running ? "the heater is in continuous Run, which is more than" : "setpoint ${fmt(setF)} is above what") +
+             " your room limit allows; set to ${fmt(top)}. To allow higher, raise Highest room temperature allowed in Preferences."
     queueSet([[SetTemperature: top]])
 }
 

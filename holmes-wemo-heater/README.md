@@ -126,7 +126,7 @@ What overheat protection can't do:
 - **It relies on the heater's own temperature sensor.** If that's what's broken, the driver can't tell. For an independent check, use a separate room sensor and a rule: *if the room is above X, turn the heater off and notify me.*
 - **It only works while the hub can reach the heater.** The heater's built-in overheat and tip-over switches are the real protection.
 - **The weather can set it off.** On a hot day, a heater left in a heating mode can reach stages 1 and 2, which is harmless. If Emergency off is on, it could also reach stage 3 and turn the heater fully off. A heater that's off, or in Frost Protect because you chose it, never starts the stages.
-- **The heater's own continuous Run** (if it has one) counts as a setpoint above any limit and is set back to the capped setpoint. This hasn't been confirmed on a real heater yet.
+- **The heater's continuous Run** (pressing the temperature up past 85 °F on its panel) counts as a setpoint above any limit. The driver sets it back to the capped setpoint, which takes the heater out of Run.
 
 ## When the heater comes back
 

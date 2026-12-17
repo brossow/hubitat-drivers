@@ -627,8 +627,8 @@ private boolean checkRestart(String prevMode, String mode, String source) {
 //
 // The room must stay at or under the limit in Preferences. In steps, each only if the
 // one before didn't work:
-//   0  the setpoint is kept HEADROOM_F below the limit, whoever sets it (Run, if the heater
-//      reports it, counts as above any limit)
+//   0  the setpoint is kept HEADROOM_F below the limit, whoever sets it (Run, which the
+//      heater reports as RunMode 1, counts as above any limit; writing a setpoint ends it)
 //   1  room over the limit while heating: lower the setpoint LOWER_BY_F more; keep heating
 //   2  still over the limit STAGE1_WAIT_MS later, or the TRIPS_FOR_STAGE2th time over the
 //      limit in TRIP_WINDOW_MS: Frost Protect, until someone turns heat back on

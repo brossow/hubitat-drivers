@@ -83,6 +83,7 @@ metadata {
         attribute "healthStatus",  "enum", ["online", "offline"]
         attribute "overheatProtection", "enum", ["normal", "setpointLowered", "frostProtect", "emergency"]
         attribute "resumedInFrostProtect", "enum", ["true", "false"]   // came back from an outage or restart in Frost Protect when it had been heating
+        attribute "runMode", "enum", ["on", "off"]   // on = the heater is in continuous Run (panel pressed past 85 °F), as it reports
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
         attribute "driverVersion", "string"
 
@@ -638,6 +639,13 @@ boolean applyAttributes(Map a, String source = "poll") {
         // Remember the setpoint the heater was really heating to, not Frost Protect's 40
         String m = mode ?: prevMode
         if (m in HEAT_MODES && !(prevMode == "frostProtect" && setF == FROST_F)) state.comfortF = setF
+    }
+    if (a.RunMode != null) {
+        boolean run = a.RunMode.toString() == "1"
+        sendIfChanged("runMode", run ? "on" : "off", run ? "continuous Run is on" : "continuous Run is off")
+    } else if (source == "event" && set != null && deviceToF(set) >= MAX_F) {
+        // A setpoint pushed at the top of the range may mean the panel went into Run; events don't always say
+        runIn(2, "poll")
     }
     if (a.TimeRemaining?.isInteger()) {
         int theirs = a.TimeRemaining as int

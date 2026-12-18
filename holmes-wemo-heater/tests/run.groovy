@@ -840,5 +840,27 @@ test("version: driver header, VERSION and manifest agree") {
   [v == manifest.version, [v, manifest.version]]
 }
 
+def pushAttrs = { d, Map a ->
+  d.parse(JsonOutput.toJson([body: '<e:propertyset><e:property><attributeList>' +
+          esc(a.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")) + '</attributeList></e:property></e:propertyset>']))
+}
+
+test("runMode: shows the heater's continuous Run, on and off") {
+  def d = ready()
+  def off0 = d.attrs.runMode
+  reading(d, "63.0", [RunMode: 1, SetTemperature: "85.0"])
+  def on = d.attrs.runMode
+  reading(d, "63.0", [RunMode: 0])
+  [off0 == "off" && on == "on" && d.attrs.runMode == "off" && d.logs.any { it.contains("continuous Run is on") }, [off0, on, d.attrs.runMode]]
+}
+
+test("runMode: a pushed 85 °F setpoint without RunMode checks the heater") {
+  def d = ready(); d.scheduled.clear()
+  pushAttrs(d, [SetTemperature: "84.0"])
+  def at84 = d.scheduled.poll
+  pushAttrs(d, [SetTemperature: "85.0"])
+  [at84 == null && d.scheduled.poll == 2, [at84, d.scheduled]]
+}
+
 println "\n${ran - failures}/${ran} passed"
 if (failures) System.exit(1)

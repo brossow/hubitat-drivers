@@ -14,7 +14,7 @@
  *   - SOAP on port 49153 (sometimes 49152–49155), service urn:Belkin:service:deviceevent:1
  *   - GetAttributes / SetAttributes carry an XML-escaped list of <attribute><name/><value/>
  *   - Mode 0 Off · 1 FrostProtect · 2 High · 3 Low · 4 EcoSmart
- *   - Temperature (room), SetTemperature (40–85 °F, whole degrees), TimeRemaining (minutes)
+ *   - Temperature (room), SetTemperature (60–85 °F in heating modes, whole degrees), TimeRemaining (minutes)
  *   - TempUnit 1 = °F, 0 = °C
  *   - Frost Protect forces the setpoint to 40 °F and leaves it there afterwards
  *   - Writing TimeRemaining starts the heater's own auto-off timer; writing 0 doesn't
@@ -37,7 +37,8 @@ import groovy.json.JsonOutput
 @Field static final List   PORTS = [49153, 49152, 49154, 49155]   // the heater picks one when it starts
 @Field static final Map    MODE_NAMES = [0: "off", 1: "frostProtect", 2: "high", 3: "low", 4: "ecoSmart"]
 @Field static final List   HEAT_MODES = ["high", "low", "ecoSmart"]   // what "on" can mean
-@Field static final int    MIN_F = 40
+@Field static final int    MIN_F = 40          // Frost Protect's fixed setpoint
+@Field static final int    HEAT_MIN_F = 60     // the lowest setpoint the heater takes in a heating mode (it quietly raises lower ones)
 @Field static final int    MAX_F = 85
 @Field static final int    FROST_F = 40          // Frost Protect's fixed setpoint
 @Field static final int    MAX_TIMER_MIN = 1440  // a day
@@ -141,6 +142,10 @@ def updated() {
     unschedule()
     if (logEnable) runIn(1800, "logsOff")
     if (!useEventsOn()) unsubscribe()
+    if (limitF() - HEADROOM_F < HEAT_MIN_F) {
+        log.warn "${device.displayName}: a room limit of ${fmt(limitF())} is too low to keep the setpoint under it: the heater's lowest " +
+                 "heating setpoint is ${fmt(HEAT_MIN_F)}. Heating modes will hold ${fmt(HEAT_MIN_F)}, and overheat protection switches to Frost Protect if the room goes over the limit."
+    }
     if (!settings.emergencyOff && settings.emergencyOffConfirmed) device.updateSetting("emergencyOffConfirmed", [value: "false", type: "bool"])
     if (settings.offAction != "off" && settings.offConfirmed) {
         // Going back to Frost Protect withdraws the confirmation; choosing Really off again asks again
@@ -272,11 +277,11 @@ def setHeatingSetpoint(temp) {
     BigDecimal f = toF(temp as BigDecimal)
     int want = f.setScale(0, BigDecimal.ROUND_HALF_UP) as int
     int top = maxSetF()
-    int clamped = Math.max(MIN_F, Math.min(top, want))
+    int clamped = Math.max(HEAT_MIN_F, Math.min(top, want))
     if (clamped != want) {
         String why = top < MAX_F && want > top ?
             "setpoint ${fmt(want)} is above what your room limit allows; set to ${fmt(clamped)}. To allow higher, raise Highest room temperature allowed in Preferences." :
-            "the heater's setpoint range is ${fmt(MIN_F)}–${fmt(MAX_F)}; using ${fmt(clamped)}"
+            "the heater's heating setpoints run ${fmt(HEAT_MIN_F)}–${fmt(MAX_F)}; using ${fmt(clamped)}. For less heat than that, use Off (Frost Protect holds ${fmt(MIN_F)})."
         log.warn "${device.displayName}: ${why}"
     }
     state.comfortF = clamped
@@ -752,7 +757,7 @@ private int limitF() {
     toF(v as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP) as int
 }
 
-private int maxSetF() { Math.max(MIN_F, Math.min(MAX_F, limitF() - HEADROOM_F)) }
+private int maxSetF() { Math.max(HEAT_MIN_F, Math.min(MAX_F, limitF() - HEADROOM_F)) }
 
 private boolean emergencyOffOn() { settings.emergencyOff == true && settings.emergencyOffConfirmed == true }
 
@@ -801,7 +806,12 @@ private void evaluateOverheat(BigDecimal tempF, String mode, Integer setF) {
 }
 
 private void lowerSetpoint(int lim, Integer setF) {
-    int target = Math.max(MIN_F, Math.min(setF ?: maxSetF(), maxSetF()) - LOWER_BY_F)
+    int target = Math.max(HEAT_MIN_F, Math.min(setF ?: maxSetF(), maxSetF()) - LOWER_BY_F)
+    if (setF != null && target >= setF) {
+        // Already at the heater's lowest heating setpoint: lowering can't help
+        toFrost("the room went over ${fmt(lim)} with the setpoint already at the heater's lowest (${fmt(HEAT_MIN_F)})")
+        return
+    }
     state.comfortF = target
     setOverheatStage(1, "the room went over ${fmt(lim)}; setpoint lowered to ${fmt(target)}")
     queueSet([[SetTemperature: target]])

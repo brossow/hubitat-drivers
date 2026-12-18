@@ -298,11 +298,11 @@ test("setHeaterMode: an unknown name is refused") {
   [d.pending.isEmpty() && d.logs.any { it.startsWith("warn") }, d.logs]
 }
 
-test("setHeatingSetpoint: whole degrees, clamped to 40–85 °F with a warning") {
+test("setHeatingSetpoint: whole degrees, clamped to 60–85 °F with a warning") {
   def d = ready(); d.setHeatingSetpoint(70.4); List a = drainSets(d)
   d.setHeatingSetpoint(95); List b = drainSets(d)
   d.setHeatingSetpoint(30); List c = drainSets(d)
-  [a == [[SetTemperature: 70]] && b == [[SetTemperature: 85]] && c == [[SetTemperature: 40]] && d.logs.count { it.startsWith("warn") } == 2, [a, b, c, d.logs]]
+  [a == [[SetTemperature: 70]] && b == [[SetTemperature: 85]] && c == [[SetTemperature: 60]] && d.logs.count { it.startsWith("warn") } == 2 && d.logs.any { it.contains("use Off (Frost Protect holds 40") }, [a, b, c, d.logs]]
 }
 
 test("setAttributes: the attribute list is escaped once inside the SOAP body") {
@@ -884,6 +884,19 @@ test("events: each regular check renews the subscription, so a restarted heater 
   d.settingsMap.useEvents = false; d.scheduled.remove("subscribe")
   d.pollTick()
   [on == 3 && d.scheduled.subscribe == null, [on, d.scheduled]]
+}
+
+
+test("overheat 1: with the setpoint already at the heater's lowest (60 °F), goes straight to Frost Protect") {
+  def d = lim74(); List a = reading(d, "75.0", [SetTemperature: "60.0"])
+  [a == [[Mode: 1]] && stage(d) == "frostProtect", [a, d.attrs, d.logs]]
+}
+
+test("overheat cap: a room limit under 62 °F holds 60 and warns on save") {
+  def d = ready([maxRoomTemp: 60]); d.logs.clear()
+  d.updated()
+  d.setHeatingSetpoint(70)
+  [drainSets(d).contains([SetTemperature: 60]) && d.logs.any { it.contains("too low to keep the setpoint under it") }, d.logs]
 }
 
 println "\n${ran - failures}/${ran} passed"

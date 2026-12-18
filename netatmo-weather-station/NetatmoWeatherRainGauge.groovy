@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Rain Gauge - Hubitat Driver
- * Version: 0.6.5
+ * Version: 0.6.6
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -39,7 +39,7 @@ metadata {
     }
 }
 
-private String driverVersion() { return "0.6.5" }
+private String driverVersion() { return "0.6.6" }
 
 def installed() {
     log.info "Netatmo Weather Rain Gauge installed"

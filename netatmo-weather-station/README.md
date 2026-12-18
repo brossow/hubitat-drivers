@@ -186,6 +186,8 @@ How it works:
 
 Webhooks need Netatmo to reach your hub through Hubitat's cloud, so they don't arrive while the hub or its internet connection is down. The address includes the access token for this app's endpoint, and it's sent only to Netatmo.
 
+Netatmo keeps one webhook address per account. The cloud address includes the hub's ID, so after you move to a new hub, Netatmo still has the old hub's address and refuses the new one. See [Netatmo Already Has Another Webhook Address](#netatmo-already-has-another-webhook-address).
+
 ## Unit Preferences
 
 Unit preferences are configured in the parent app and apply to all child devices.
@@ -344,6 +346,19 @@ If you see this often, choose a longer **Poll Interval**, and check for rules th
 - If it reports rejected webhooks, re-enter your **Client Secret** from https://dev.netatmo.com/apps/ and click **Done**. The signature is made with it.
 - To register again, turn the option off, click **Done**, turn it back on, and click **Done**.
 
+### Netatmo Already Has Another Webhook Address
+
+Netatmo keeps one webhook address per account and refuses a second one (HTTP 409). This usually happens after moving to a new hub, for example by restoring a backup onto it: the address includes the hub's ID, and Netatmo still has the old hub's. Polling carries on, so the devices keep updating; only webhooks stop.
+
+The **Webhooks (beta)** section then says what holds the address, such as "this integration on another Hubitat hub (hub ID ending 1a2b)", without showing the address itself, and offers **Replace it with this hub's address**:
+
+- If the old hub is retired, or no longer runs this integration, click **Replace it with this hub's address**. Netatmo's list is swapped for this hub's address in one step, and the section should say **Registered with Netatmo** in place of the old address.
+- If the other hub still runs this integration, replacing the address moves webhooks to this hub, and the other hub carries on with polling alone. Webhooks can only go to one of them.
+
+The integration never replaces another address by itself. It can't tell a retired hub from one that's still running: a backup restored onto a second hub has the same app and the same address apart from the hub ID. If Netatmo's list has changed since the page was shown, the button checks the list again and shows what's there now instead of replacing anything.
+
+If Netatmo refuses with 409 and the section names nothing else, check the **Webhook URI** field of your app at https://dev.netatmo.com/apps/: it should be empty.
+
 ### Unit Changes Not Reflected
 
 - Unit preference changes apply when new normalized data is sent to child devices.
@@ -373,6 +388,7 @@ The off-hub tests load the app and drivers into a small stand-in for the Hubitat
 - The integration communicates with Netatmo's cloud API.
 - With webhooks on, Netatmo sends events to this app's endpoint through Hubitat's cloud. The endpoint's access token is part of the address registered with Netatmo, and the integration doesn't log it.
 - The webhook shown on the integration page has names, IDs and addresses hidden, but check it before sharing it.
+- When another address holds Netatmo's webhook slot, the integration keeps only a short fingerprint of it, never the address or the access token in it, and shows no more than the last 4 characters of another hub's ID.
 
 ## License and Credits
 

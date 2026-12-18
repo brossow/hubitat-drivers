@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.6] - 2026-12-18
+
+Fixed:
+
+- **After moving to a new hub, webhooks couldn't be turned back on.** Netatmo keeps one webhook address per account and still had the old hub's, so it refused the new one (HTTP 409) and the page only said the webhook limit was reached. The **Webhooks (beta)** section now says what holds the address, such as this integration on another hub, and offers **Replace it with this hub's address**. Nothing is replaced unless you click it, because the integration can't tell a retired hub from one that still runs it. Polling was never affected.
+
 ## [0.6.5] - 2026-12-05
 
 Fixed:

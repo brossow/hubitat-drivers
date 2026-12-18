@@ -712,6 +712,106 @@ test("save: Done schedules the registration; left off, it never touches webhooks
   [on.scheduled.any { it.handler == "syncWebhookRegistration" } && !off.scheduled.any { it.handler == "syncWebhookRegistration" }, [on.scheduled, off.scheduled]]
 }
 
+// ── 0.6.6: another hub's address holds Netatmo's one webhook slot ────────
+// After a move to a new hub, Netatmo still has the old hub's cloud address and answers a
+// new registration with 409. Nothing is removed without the Replace button.
+
+def OLD_HUB_URL = "https://cloud.example/api/OLDHUB-0000-7a3f/apps/1/webhook?access_token=OLD-HUB-TOKEN"
+def blockedApp = { List others ->
+  def a = validApp(useWebhooks: true)
+  a.apiAnswers << hooks(others) << 409
+  a.syncWebhookRegistration()
+  a
+}
+
+test("slot: a 409 names the old hub, offers Replace, and removes nothing by itself") {
+  def a = blockedApp([OLD_HUB_URL])
+  String offer = a.webhookReplaceText()
+  [a.atomicState.webhookRegistered == false && offer?.contains("another Hubitat hub (hub ID ending 7a3f)") &&
+     a.webhookStatusText().contains("one address per account") && !a.apiLog.any { it.verb in ["PUT", "DELETE"] },
+   [a.atomicState, offer, a.apiLog*.verb]]
+}
+
+test("slot: Done again with the old hub still there never takes its address") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.apiAnswers << hooks([OLD_HUB_URL]) << 409
+  a.syncWebhookRegistration()
+  [a.apiLog*.verb == ["GET", "POST", "GET", "POST"], a.apiLog*.verb]
+}
+
+test("slot: no address or token from the other hub reaches the page, state or logs") {
+  def a = blockedApp([OLD_HUB_URL])
+  String shown = [a.webhookReplaceText(), a.webhookStatusText(), a.atomicState.toString(), a.logs.toString()].join(" ")
+  [!shown.contains("OLD-HUB-TOKEN") && !shown.contains("OLDHUB-0000") && !shown.contains("ENDPOINT-TOKEN"), shown]
+}
+
+test("slot: a 409 with nothing else on the list is still the plain limit message, no Replace") {
+  def a = blockedApp([])
+  [a.webhookStatusText().contains("limit") && a.webhookReplaceText() == null, a.webhookStatusText()]
+}
+
+test("slot: other addresses are described by what they are") {
+  def kinds = [
+    "https://cloud.example/api/OLDHUB-0000-7a3f/apps/52/webhook?access_token=T": "a Hubitat app on another hub (hub ID ending 7a3f, app ID 52)",
+    "https://cloud.example/api/HUB/apps/9/webhook?access_token=T": "app ID 9 on this hub",
+    "https://user:pw@other.example:8443/hook?token=T": "an address at other.example",
+    "not a url": "an address that isn't this hub's"]
+  def a = validApp()
+  def wrong = kinds.findAll { url, words -> !a.describeWebhookUrl(url).contains(words) }.collect { it.key + " -> " + a.describeWebhookUrl(it.key) }
+  [wrong.isEmpty(), wrong]
+}
+
+test("replace: the button swaps the old hub's address for this hub's in one PUT") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.apiAnswers << hooks([OLD_HUB_URL]) << hooks([HOOK_URL])
+  a.appButtonHandler("replaceWebhook")
+  def put = a.apiLog.find { it.verb == "PUT" }
+  [a.atomicState.webhookRegistered == true && put?.body == [[url: HOOK_URL]] && !a.apiLog.any { it.verb == "DELETE" } &&
+     a.webhookStatusText().contains("in place of this integration on another Hubitat hub") && a.webhookReplaceText() == null &&
+     !a.logs.any { it.contains("OLD-HUB-TOKEN") },
+   [a.apiLog, a.atomicState]]
+}
+
+test("replace: an address added after the page was shown is kept") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.apiAnswers << hooks([OLD_HUB_URL, "https://other.example/hook"]) << hooks([])
+  a.appButtonHandler("replaceWebhook")
+  def put = a.apiLog.find { it.verb == "PUT" }
+  [put?.body == [[url: "https://other.example/hook"], [url: HOOK_URL]], a.apiLog]
+}
+
+test("replace: if the list changed since the page was shown, it checks again instead") {
+  def a = blockedApp([OLD_HUB_URL])
+  String newer = "https://cloud.example/api/NEWERHUB-9999/apps/1/webhook?access_token=T"
+  a.apiAnswers << hooks([newer]) << hooks([newer]) << 409
+  a.appButtonHandler("replaceWebhook")
+  [!a.apiLog.any { it.verb == "PUT" } && a.atomicState.webhookRegistered == false && a.webhookReplaceText()?.contains("ending 9999"),
+   [a.apiLog*.verb, a.webhookReplaceText()]]
+}
+
+test("replace: already registered by the time it's clicked, nothing is replaced") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.apiAnswers << hooks([HOOK_URL]) << hooks([HOOK_URL])
+  a.appButtonHandler("replaceWebhook")
+  [a.atomicState.webhookRegistered == true && !a.apiLog.any { it.verb in ["PUT", "DELETE"] }, a.apiLog*.verb]
+}
+
+test("replace: if Netatmo refuses, it says so and Replace stays on offer") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.apiAnswers << hooks([OLD_HUB_URL]) << 500
+  a.appButtonHandler("replaceWebhook")
+  [a.atomicState.webhookRegistered == false && a.webhookStatusText().contains("replacement") && a.webhookReplaceText() != null,
+   [a.webhookStatusText(), a.atomicState]]
+}
+
+test("replace: with webhooks turned off, the button does nothing and the offer goes away") {
+  def a = blockedApp([OLD_HUB_URL])
+  a.settingsMap.useWebhooks = false
+  int calls = a.apiCalls
+  a.appButtonHandler("replaceWebhook")
+  [a.apiCalls == calls && a.webhookReplaceText() == null, a.apiLog*.verb]
+}
+
 // ── Poll interval: 1 minute was removed in 0.6.3 ─────────────────────────
 
 test("interval: 1 minute is no longer offered") {

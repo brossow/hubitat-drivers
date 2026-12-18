@@ -1,6 +1,6 @@
 /*
  * Netatmo Weather Station - Hubitat App
- * Version: 0.6.5
+ * Version: 0.6.6
  *
  * Copyright 2026 Brent Rossow
  * SPDX-License-Identifier: Apache-2.0
@@ -51,7 +51,7 @@ mappings {
     path("/webhook") { action: [POST: "webhookEvent"] }
 }
 
-private String appVersion() { return "0.6.5" }
+private String appVersion() { return "0.6.6" }
 private String netatmoApiBaseUrl() { return "https://api.netatmo.com" }
 private String netatmoAuthorizePath() { return "/oauth2/authorize" }
 private String netatmoTokenPath() { return "/oauth2/token" }
@@ -294,6 +294,13 @@ def mainPage() {
                     defaultValue: false,
                     required: false
                 paragraph webhookStatusText()
+                String replaceText = webhookReplaceText()
+                if (replaceText) {
+                    paragraph replaceText
+                    input name: "replaceWebhook",
+                        type: "button",
+                        title: "Replace it with this hub's address"
+                }
                 String samples = webhookSamplesHtml()
                 if (samples) {
                     paragraph samples
@@ -410,6 +417,11 @@ def appButtonHandler(String buttonName) {
 
     if (buttonName == "reschedulePolling") {
         reschedulePolling("Manual reschedule requested from the app page.")
+        return
+    }
+
+    if (buttonName == "replaceWebhook") {
+        replaceBlockingWebhooks()
         return
     }
 
@@ -2001,6 +2013,7 @@ void syncWebhookRegistration() {
 }
 
 private void registerWebhook() {
+    atomicState.remove("webhookBlockers")
     String url = webhookUrl()
     if (!url) {
         setWebhookStatus(false, "Webhooks are off: Hubitat app OAuth is not enabled.")
@@ -2013,7 +2026,8 @@ private void registerWebhook() {
         return
     }
 
-    if (registeredWebhookUrls(existing.data).contains(url)) {
+    List urls = registeredWebhookUrls(existing.data)
+    if (urls.contains(url)) {
         setWebhookStatus(true, "Registered with Netatmo.")
         return
     }
@@ -2022,14 +2036,115 @@ private void registerWebhook() {
     if (added.success) {
         setWebhookStatus(true, "Registered with Netatmo.")
         log.info "Netatmo webhook registered"
+        return
+    }
+
+    // Netatmo keeps one address per account, so after a move to a new hub the old hub's
+    // address can hold the slot. The URL alone can't tell a retired hub from one that
+    // still runs this app (a backup restored onto a second hub has the same app ID and
+    // token), so nothing is removed here: the page offers a Replace button instead.
+    List others = urls.findAll { it != url }
+    if (added.status == 409 && others) {
+        atomicState.webhookBlockers = others.collect { [id: webhookFingerprint(it), label: describeWebhookUrl(it)] }
+        setWebhookStatus(false, "Netatmo did not accept the webhook: it keeps one address per account, and another address already has it (HTTP 409).")
+        log.warn "Netatmo webhook not registered: Netatmo already has ${webhookBlockerLabels()}"
     } else {
         setWebhookStatus(false, "Netatmo did not accept the webhook. ${webhookFailureText(added)}")
     }
 }
 
+// The Replace button: swaps the addresses the page described for this hub's, in one PUT
+// (Netatmo's "replace all webhooks"), so there's no moment with neither registered.
+// Only addresses seen when the page was shown are replaced; if the list has changed since,
+// it's checked again and the page shows what's there now.
+void replaceBlockingWebhooks() {
+    if (state.netatmoAuthenticated != true || settings.useWebhooks != true) {
+        return
+    }
+    String url = webhookUrl()
+    if (!url) {
+        setWebhookStatus(false, "Webhooks are off: Hubitat app OAuth is not enabled.")
+        return
+    }
+
+    List known = webhookBlockers().collect { it.id }
+    Map existing = apiRequest("GET", webhooksPath())
+    if (!existing.success) {
+        setWebhookStatus(false, "Could not check Netatmo's webhook list. ${webhookFailureText(existing)}")
+        return
+    }
+
+    List urls = registeredWebhookUrls(existing.data)
+    List replaced = urls.findAll { it != url && known.contains(webhookFingerprint(it)) }
+    if (!replaced) {
+        registerWebhook()
+        return
+    }
+
+    String labels = replaced.collect { describeWebhookUrl(it) }.join("; ")
+    List keep = urls.findAll { it != url && !replaced.contains(it) }
+    Map put = apiRequest("PUT", webhooksPath(), [:], (keep + [url]).collect { [url: it] })
+    if (put.success) {
+        atomicState.remove("webhookBlockers")
+        setWebhookStatus(true, "Registered with Netatmo, in place of ${labels}.")
+        log.info "Netatmo webhook registered in place of ${labels}"
+    } else {
+        setWebhookStatus(false, "Netatmo did not accept the replacement. ${webhookFailureText(put)}")
+    }
+}
+
+private List webhookBlockers() {
+    return atomicState.webhookBlockers instanceof List ? (List)atomicState.webhookBlockers : []
+}
+
+private String webhookBlockerLabels() {
+    return webhookBlockers().collect { it.label }.join("; ")
+}
+
+// A short fingerprint, so the page can name what it will replace without keeping another
+// hub's address, and its access token, in this app's state.
+private String webhookFingerprint(String url) {
+    return java.security.MessageDigest.getInstance("SHA-256").digest(url.getBytes("UTF-8")).encodeHex().toString().substring(0, 16)
+}
+
+// Says what an address is without showing it: it carries that endpoint's access token.
+private String describeWebhookUrl(String other) {
+    Map mine = hubitatEndpointParts(getFullApiServerUrl() as String)
+    Map theirs = hubitatEndpointParts(other)
+    if (mine && theirs && mine.host == theirs.host) {
+        String hub = theirs.hub.length() > 4 ? theirs.hub.substring(theirs.hub.length() - 4) : theirs.hub
+        if (theirs.hub != mine.hub && theirs.app == mine.app) {
+            return "this integration on another Hubitat hub (hub ID ending ${hub}), most likely a hub you moved from"
+        }
+        if (theirs.hub != mine.hub) {
+            return "a Hubitat app on another hub (hub ID ending ${hub}, app ID ${theirs.app})"
+        }
+        return "app ID ${theirs.app} on this hub, most likely an earlier install of this integration"
+    }
+    def host = other =~ /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:[^\/?#@]*@)?([^\/?#:]+)/
+    return host.find() ? "an address at ${host.group(1)}" : "an address that isn't this hub's"
+}
+
+private Map hubitatEndpointParts(String url) {
+    def m = (url ?: "") =~ /^https?:\/\/([^\/?#]+)\/api\/([^\/?#]+)\/apps\/(\d+)(?:[\/?#]|$)/
+    return m.find() ? [host: m.group(1).toLowerCase(), hub: m.group(2), app: m.group(3)] : null
+}
+
+String webhookReplaceText() {
+    List blockers = webhookBlockers()
+    if (!blockers || settings.useWebhooks != true || atomicState.webhookRegistered == true || state.netatmoAuthenticated != true) {
+        return null
+    }
+    return "<b>Netatmo already has another webhook address for your account:</b> ${escapeHtml(webhookBlockerLabels())}. " +
+        "This usually happens after moving to a new hub, because Netatmo still has the old hub's address. " +
+        "If that hub no longer runs this integration, replace the address with this hub's. " +
+        "If it still does, replacing it moves the webhooks here and that hub carries on with polling alone."
+}
+
 // Netatmo's DELETE removes every webhook on the account, so another hub's stays put by
 // removing only this one when others exist.
 private void unregisterWebhook() {
+    atomicState.remove("webhookBlockers")
     String url = webhookUrl()
     Map existing = apiRequest("GET", webhooksPath())
     if (!existing.success) {

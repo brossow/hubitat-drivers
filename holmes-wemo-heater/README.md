@@ -106,7 +106,7 @@ In EcoSmart the heater chooses between High and Low itself to hold the setpoint.
 
 The timer runs on the hub, keeps going through Save Preferences and hub restarts, and counts down in `timeRemaining` once a minute. When it ends it does what Off does, so by default the heater goes to Frost Protect and stays reachable.
 
-The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `heaterTimer` (and in `timeRemaining`, if it ends first) and logs a warning. The heater accepts remote requests to cancel the timer but ignores them; changing the mode doesn't clear it either. Cancel it at the heater.
+The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `heaterTimer` (and in `timeRemaining`, if it ends first) and logs a warning. The heater accepts remote requests to cancel the timer but ignores them; changing the mode doesn't clear it either, and switching to Frost Protect doesn't stop the power-off when it runs out. Cancel it at the heater.
 
 To hear about it right away, use a rule: *when heaterTimer is greater than 0, send me a notification*.
 

@@ -44,7 +44,7 @@ The driver can't do anything about a power cut (see [After a power cut](#after-a
 
 1. In Hubitat, go to **Drivers Code → New Driver → Import**, paste this URL, then **Import** and **Save**:
    `https://raw.githubusercontent.com/brossow/hubitat-drivers/main/holmes-wemo-heater/holmes-wemo-heater.groovy`
-2. Go to **Devices → Add Device → Virtual**. Give it a name and choose **Holmes Wemo Heater** as the type.
+2. Go to **Devices → Add Device → Add device manually**. Give it a name and choose **Holmes Wemo Heater** as the type.
 3. In the device's **Preferences**, enter the heater's IP address and click **Save Preferences**.
 
 Within a few seconds the device should show the heater's mode, setpoint and temperature, and `healthStatus` should be `online`.

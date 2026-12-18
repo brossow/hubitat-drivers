@@ -51,7 +51,7 @@ import groovy.json.JsonOutput
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
 @Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
 @Field static final int    TEMP_SETTLE_S = 300   // a 1 °F change in room temperature is reported once it has held this long
-@Field static final int    TEMP_JUMP_F = 2       // a change this big is reported at once
+@Field static final int    TEMP_JUMP_F = 3       // a change this big is reported at once (the heater steps 2 °F at a time)
 // Overheat protection: see evaluateOverheat()
 @Field static final int    DEFAULT_LIMIT_F = 87  // leaves the heater's own 85 °F maximum setpoint alone
 @Field static final int    HEADROOM_F = 2        // the setpoint stays this far below the room limit
@@ -191,7 +191,13 @@ def initialize() {
     }
 }
 
-def pollTick() { poll() }
+// The heater forgets the hub's live-update subscription when it restarts (a power cut, or
+// its Wi-Fi turned off and on), so each regular check also renews it. A heater that has
+// restarted refuses the renewal, and the driver subscribes again (see subscribeResponse).
+def pollTick() {
+    poll()
+    if (useEventsOn()) runIn(3, "subscribe")
+}
 
 def uninstalled() {
     unschedule()
@@ -665,9 +671,9 @@ boolean applyAttributes(Map a, String source = "poll") {
 }
 
 // The heater reads the room in whole degrees, so while it holds a setpoint the reading
-// flips back and forth across a degree every minute or two. The temperature attribute
-// gets a 1 °F change only once it has held for TEMP_SETTLE_S; a bigger change goes
-// through at once. Operating state and overheat protection use every raw reading.
+// flips back and forth every minute or two, often by 2 °F (it seems to measure in °C).
+// The temperature attribute gets a change of 1–2 °F only once it has held for
+// TEMP_SETTLE_S; a bigger change goes through at once. Operating state and overheat protection use every raw reading.
 private void reportTemperature(BigDecimal temp) {
     state.rawTemp = temp
     def shown = state.shownTemp != null ? state.shownTemp as BigDecimal : null

@@ -728,10 +728,10 @@ test("initialize: polls on the chosen interval and advertises off/heat") {
 test("events: a pushed attribute list updates the device") {
   def d = ready()
   String body = '<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><attributeList>' +
-                esc("<attribute><name>Mode</name><value>3</value></attribute><attribute><name>Temperature</name><value>65.0</value></attribute>") +
+                esc("<attribute><name>Mode</name><value>3</value></attribute><attribute><name>Temperature</name><value>66.0</value></attribute>") +
                 '</attributeList></e:property></e:propertyset>'
   d.parse(JsonOutput.toJson([body: body, headers: [SID: "uuid:x"]]))
-  [d.attrs.heaterMode == "low" && d.attrs.temperature == 65.0 && d.pending.isEmpty(), d.attrs]
+  [d.attrs.heaterMode == "low" && d.attrs.temperature == 66.0 && d.pending.isEmpty(), d.attrs]
 }
 
 test("events: a real basicevent push (value with prevalue and ts) updates the setpoint") {
@@ -770,10 +770,16 @@ test("temperature: a held change is reported on the next reading if the settle t
   [named(d, "temperature") == [64.0], named(d, "temperature")]
 }
 
-test("temperature: a change of 2 °F or more is reported at once") {
+test("temperature: the heater's 2 °F flips aren't reported either") {
+  def d = ready()   // shows 63.0
+  ["65.0", "63.0", "61.0", "63.0"].each { d.advance(60000L); pushTemp(d, it) }
+  [named(d, "temperature").isEmpty() && d.attrs.temperature == 63.0, named(d, "temperature")]
+}
+
+test("temperature: a change of 3 °F or more is reported at once") {
   def d = ready()
-  pushTemp(d, "65.0")
-  [named(d, "temperature") == [65.0], named(d, "temperature")]
+  pushTemp(d, "66.0")
+  [named(d, "temperature") == [66.0], named(d, "temperature")]
 }
 
 test("temperature: operating state follows the raw reading, not the one shown") {
@@ -860,6 +866,15 @@ test("runMode: a pushed 85 °F setpoint without RunMode checks the heater") {
   def at84 = d.scheduled.poll
   pushAttrs(d, [SetTemperature: "85.0"])
   [at84 == null && d.scheduled.poll == 2, [at84, d.scheduled]]
+}
+
+test("events: each regular check renews the subscription, so a restarted heater is caught") {
+  def d = ready(); d.scheduled.remove("subscribe")
+  d.pollTick()
+  def on = d.scheduled.subscribe
+  d.settingsMap.useEvents = false; d.scheduled.remove("subscribe")
+  d.pollTick()
+  [on == 3 && d.scheduled.subscribe == null, [on, d.scheduled]]
 }
 
 println "\n${ran - failures}/${ran} passed"

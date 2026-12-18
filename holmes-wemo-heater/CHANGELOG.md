@@ -7,7 +7,7 @@ First version.
 - Local control over the heater's own UPnP interface; no Wemo cloud.
 - Heater mode (Off, Frost Protect, High, Low, EcoSmart), Switch, and Thermostat (off and heat) with the heater's setpoint (40–85 °F, whole degrees).
 - Room temperature, `thermostatOperatingState`, `timeRemaining`, `healthStatus`, `signalStrength`, and `runMode` (on while the heater is in continuous Run).
-- Room temperature is smoothed: a 1 °F change is shown once it has held for 5 minutes, a bigger one at once. Overheat protection and `thermostatOperatingState` use every reading.
+- Room temperature is smoothed: a change of 1–2 °F is shown once it has held for 5 minutes, a bigger one at once. Overheat protection and `thermostatOperatingState` use every reading.
 - Leaving Frost Protect puts back the setpoint in use before it.
 - **Off keeps the heater reachable.** A heater that's really off turns off its Wi-Fi until someone presses its power button, so Off means Frost Protect unless *Really off* is chosen and confirmed under **What Off does** in Preferences.
 - Auto-off timer run by the hub (**Set Auto Off Timer**, **Cancel Auto Off Timer**). It ends in the same Off and never uses the heater's own timer, which always ends in a real off. A timer set on the heater's buttons is shown in `timeRemaining` and warned about.
@@ -17,4 +17,6 @@ First version.
 - A heater set to °C gets its setpoints in °C.
 - Live updates through UPnP event subscriptions (the device's network ID is the heater's IP address in hex), plus polling every 1–30 minutes.
 - Finds the heater's port (49152–49155) when it moves. Commands are sent a second apart, and a dropped request is tried once more before it counts as a failure.
+- Live updates are renewed at every regular check, so they come back within one check after the heater restarts.
+- The README warns that after a power cut the heater needs its power button, its Wi-Fi turned back on and a new setpoint before it heats again.
 - Off-hub tests (`tests/run.sh`), run by GitHub Actions.

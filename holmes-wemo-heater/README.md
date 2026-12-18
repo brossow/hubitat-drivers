@@ -16,7 +16,7 @@ So this driver doesn't turn the heater fully off unless you've told it to, and n
 - **To have Off really turn the heater off**, choose *Really off* under **What Off does** in Preferences, save, then tick the confirmation that appears and save again. Only do this if someone will always be around to press the power button.
 - **The auto-off timer runs on the hub**, not in the heater, and when it ends it does what Off does. The heater's own timer always ends in a real off, so the driver never sets it. If someone sets it with the heater's buttons, the driver logs a warning.
 
-The driver can't do anything about a power cut or someone pressing the heater's power button. If the heater stops answering after being seen off, the log says the power button is needed.
+The driver can't do anything about a power cut (see [After a power cut](#after-a-power-cut)) or someone pressing the heater's power button. If the heater stops answering after being seen off, the log says the power button is needed.
 
 ## What it does
 
@@ -59,13 +59,13 @@ When you save the IP address, the driver changes the device's **Device Network I
 | `switch` | on, off | Off when the heater is off, and also in Frost Protect unless Off is set to *Really off* |
 | `thermostatMode` | off, heat | Same as `switch`: off or heat |
 | `heatingSetpoint`, `thermostatSetpoint` | number | Whole degrees |
-| `temperature` | number | Room temperature from the heater's own sensor, in whole degrees. While the heater holds a setpoint the reading flips across a degree every minute or two, so a 1 °F change is shown once it has held for 5 minutes; a change of 2 °F or more is shown at once. `thermostatOperatingState` and overheat protection use every reading. |
+| `temperature` | number | Room temperature from the heater's own sensor, in whole degrees. While the heater holds a setpoint the reading flips back and forth every minute or two, often by 2 °F, so a change of 1–2 °F is shown once it has held for 5 minutes; a change of 3 °F or more is shown at once. `thermostatOperatingState` and overheat protection use every reading. |
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
 | `runMode` | on, off | On while the heater is in continuous Run (its panel pressed past 85 °F, where `heatingSetpoint` reads 85). Setting a setpoint ends Run. |
 | `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |
 | `overheatProtection` | normal, setpointLowered, frostProtect, emergency | Which stage of [overheat protection](#overheat-protection) is in effect |
-| `resumedInFrostProtect` | true, false | True when the heater came back from an outage or restart in Frost Protect after it had been heating. See [When the heater comes back](#when-the-heater-comes-back). |
+| `resumedInFrostProtect` | true, false | True when the heater came back from an outage or restart in Frost Protect after it had been heating. A power cut shows as `healthStatus` offline instead. See [When the heater comes back](#when-the-heater-comes-back). |
 | `signalStrength` | 0–100 | Wi-Fi signal as the heater reports it; checked every 30 minutes |
 | `supportedThermostatModes`, `supportedThermostatFanModes`, `thermostatFanMode` | | Fixed values the Thermostat capability expects |
 | `driverVersion` | | This driver's version |
@@ -137,15 +137,25 @@ If the heater can't be reached when a command is sent (its Wi-Fi dropped, or the
 
 Missed commands are kept however long the heater is away. While it's unreachable, the heater carries on in whatever mode it was in, with its own thermostat working as usual. The log says when a command is kept and when it's applied.
 
+### After a power cut
+
+**Don't count on this heater for freeze protection.** After a power cut (or being unplugged), it comes back with power but doesn't heat and isn't on the network. Someone has to be at the heater to get it going again:
+
+1. Press its power button.
+2. Turn its Wi-Fi back on.
+3. Set the temperature. It starts up in continuous Run, the highest setting. If you've set a **Highest room temperature allowed**, the driver sets it back to the capped setpoint as soon as it can reach the heater.
+
+Until then the driver shows `healthStatus` **offline**. To hear about a power cut, use a rule: *when healthStatus becomes offline, send me a notification*.
+
 ### Back in Frost Protect
 
-The heater usually comes back from a power cut or restart in the mode it was in, but sometimes in Frost Protect. The room then only gets heated if it drops below 40 °F.
+A restart that doesn't cut its power (a firmware glitch, say) can leave the heater in Frost Protect. The room then only gets heated if it drops below 40 °F.
 
 The driver doesn't switch it back to heating by itself, because it can't tell a power cut from someone unplugging the heater on purpose. It does tell you: `resumedInFrostProtect` becomes `true`, and the log has a warning. A heating command missed during the outage isn't applied in that case either.
 
 If you're counting on a warm room, use a rule. For example: *when resumedInFrostProtect becomes true, send me a notification* or *turn the heater on*. `resumedInFrostProtect` goes back to `false` once the heater leaves Frost Protect.
 
-The driver notices a restart when the heater was unreachable for at least one check, or when the heater has forgotten the hub's live-updates subscription (checked every 25 minutes). Once live updates are known to work, it also notices when Frost Protect turns up in a check with no live update about it. A very short power blip can take up to about 25 minutes to show up, or longer if live updates don't reach the hub.
+The driver notices a restart when the heater was unreachable for at least one check, or when the heater has forgotten the hub's live-updates subscription (checked at every regular check). Once live updates are known to work, it also notices when Frost Protect turns up in a check with no live update about it. A restart shows up within one check interval (5 minutes by default), and live updates resume then too.
 
 ## Preferences
 

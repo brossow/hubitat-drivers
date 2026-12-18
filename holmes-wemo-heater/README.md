@@ -38,7 +38,7 @@ The driver can't do anything about a power cut (see [After a power cut](#after-a
 
 ## Installation
 
-**Hubitat Package Manager:** not listed yet. It will be once the driver is released; until then, install it manually.
+**Hubitat Package Manager:** search for *Holmes Wemo Heater*, install it, then do steps 2 and 3 below.
 
 **Manually:**
 

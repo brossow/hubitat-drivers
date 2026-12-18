@@ -9,7 +9,7 @@ Device drivers for [Hubitat Elevation](https://hubitat.com) by [Brent Rossow](ht
 | [Aeotec Heavy Duty Smart Switch](aeotec/) | Z-Wave switch with power metering (ZW078) |
 | [Bambu Lab Printer](bambu-lab/) *(unreleased)* | Bambu Lab printer status, AMS filament and dashboard tiles over the printer's local MQTT broker. Not in HPM; builds on jonnyborbs's driver — see its README |
 | [BirdWeather PUC](birdweather/) | Live bird detection data from a BirdWeather PUC station |
-| [Holmes Wemo Heater](holmes-wemo-heater/) *(in development)* | Local control of Holmes space heaters with built-in Wemo (HRH7404), no cloud needed |
+| [Holmes Wemo Heater](holmes-wemo-heater/) | Local control of Holmes space heaters with built-in Wemo (HRH7404), no cloud needed |
 | [Netatmo Weather Station](netatmo-weather-station/) | Netatmo weather stations: base station, indoor and outdoor modules, rain and wind gauges |
 | [ReBLLED LED Controller](reblled/) | Status and control for ReBLLED, alternative firmware for the BLLED LED controller in Bambu Lab printers |
 | [Rheem EcoNet](rheem-econet/) | Rheem EcoNet thermostats and water heaters |

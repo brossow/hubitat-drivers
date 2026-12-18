@@ -14,7 +14,7 @@ import groovy.transform.Field
 import groovy.json.JsonSlurper
 import groovy.json.JsonOutput
 
-@Field static final String VERSION = "1.0.0"
+@Field static final String VERSION = "1.0.1"
 @Field static final List   MODES = ["follow", "on", "off"]
 @Field static final String NONE = "none"   // never "": the hub drops an event whose value is empty
 @Field static final long   STALE_MS = 30000L          // no push for this long: the socket is dead
@@ -75,6 +75,7 @@ metadata {
         attribute "printerModel",      "string"
         attribute "firmware",          "string"
         attribute "rssi",              "number"   // controller Wi-Fi, dBm
+        attribute "driverVersion",     "string"   // this driver's version, so it shows in Current States
 
         command "setMode", [[name: "mode*", type: "ENUM", constraints: ["follow", "on", "off"],
                              description: "follow: show the printer's status · on: always on · off"]]
@@ -113,6 +114,7 @@ def initialize() {
     lastKey.remove(id)
     lastSent.remove(id)
     state.retrySecs = RETRY_MIN_S
+    sendVersion()
     if (!host()) {
         log.warn "${device.displayName}: set the controller address in Preferences"
         closeSocket()
@@ -126,6 +128,12 @@ def initialize() {
 def uninstalled() {
     unschedule()
     closeSocket()
+}
+
+// Sent from initialize() (so also on install, Save Preferences and hub start) and refresh(),
+// and only when it differs from what the device shows
+private void sendVersion() {
+    sendIfChanged("driverVersion", VERSION, "driver version ${VERSION}")
 }
 
 def logsOff() {
@@ -393,6 +401,7 @@ def setLevel(level, duration = null) {
 }
 
 def refresh() {
+    sendVersion()
     if (!host()) {
         log.warn "${device.displayName}: set the controller address in Preferences"
         return

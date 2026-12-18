@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.1] - 2026-12-02
+
+- The device page shows the driver version: a new `driverVersion` attribute under Current States, sent on install, Save Preferences, Initialize (including hub start) and Refresh, and only when it changes.
+
 ## [1.0.0] - 2026-10-19
 
 First version.

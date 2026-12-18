@@ -46,6 +46,7 @@ Commands use `POST /api/settings`: on/off and **Set Mode** change the controller
 | `healthStatus` | `online` while the controller is reachable from the hub, `offline` when it isn't |
 | `firmware` | ReBLLED version on the controller |
 | `rssi` | Controller Wi-Fi signal (dBm), sent when it moves 5 dBm or more |
+| `driverVersion` | This driver's version, e.g. `1.0.1`. Look for it under **Current States** on the device page. After updating the code, click **Save Preferences**, **Initialize** or **Refresh** (or wait for the next hub restart) to show the new number |
 
 The HMS errors come from the controller's own decision, which it only makes while following the printer (mode Follow). In the other modes `attention` is read from the printer's stage, which covers everything except HMS errors.
 

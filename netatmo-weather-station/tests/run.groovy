@@ -24,7 +24,10 @@ abstract class HubStub extends Script {
   Map settingsMap = [:]
   Map state = [:]
   Map atomicState = [:]
-  def app = [id: 1L]
+  def app = [id: 1L, updateSetting: { String n, Map v -> settingsMap[n] = v.value; settingChanges << [(n): v.value] }]
+  List settingChanges = []
+  List every = []
+  List unscheduled = []
   Map attrs = [:]
   List events = []
   List logs = []
@@ -63,8 +66,11 @@ abstract class HubStub extends Script {
   }
   void sendEvent(Map m) { events << m; attrs[m.name] = m.value }
   void runIn(def s, String h) { scheduled << [seconds: s, handler: h] }
-  void runEvery5Minutes(String h) {}
-  void unschedule(String h = null) {}
+  void runEvery5Minutes(String h) { every << [minutes: 5, handler: h] }
+  void runEvery10Minutes(String h) { every << [minutes: 10, handler: h] }
+  void runEvery15Minutes(String h) { every << [minutes: 15, handler: h] }
+  void runEvery30Minutes(String h) { every << [minutes: 30, handler: h] }
+  void unschedule(String h = null) { unscheduled << (h ?: "all") }
   def getChildDevice(String dni) { null }
   def getChildDevices() { [] }
   private Object next(List answers) {
@@ -537,7 +543,7 @@ test("hook: webhook_deletion marks it unregistered, so polling takes over") {
 test("hook: the saved sample hides names, IDs and MAC addresses but keeps readings") {
   def a = hookApp()
   deliver(a, deviceEvent)
-  String json = a.atomicState.webhookLastPayload.json
+  String json = a.webhookSamples().device_event.json
   boolean hidden = !["USER-1", "HOME-1", "Private Home", "01:23:45", "02:23:45", "Garden"].any { json.contains(it) }
   [hidden && json.contains("temperature") && json.contains("21.5") && json.contains("NAModule1"), json]
 }
@@ -704,6 +710,107 @@ test("save: Done schedules the registration; left off, it never touches webhooks
   def off = validApp()
   off.initialize()
   [on.scheduled.any { it.handler == "syncWebhookRegistration" } && !off.scheduled.any { it.handler == "syncWebhookRegistration" }, [on.scheduled, off.scheduled]]
+}
+
+// ── Poll interval: 1 minute was removed in 0.6.3 ─────────────────────────
+
+test("interval: 1 minute is no longer offered") {
+  def a = app()
+  [!a.pollIntervalOptions().containsKey("1") && a.pollIntervalOptions().keySet() as List == ["Disabled", "5", "10", "15", "30"], a.pollIntervalOptions()]
+}
+
+test("interval: Done moves a 1-minute setting to 5 minutes and says so") {
+  def a = validApp(pollIntervalMinutes: "1")
+  a.initialize()
+  [a.settingsMap.pollIntervalMinutes == "5" && a.every == [[minutes: 5, handler: "poll"]] && a.logs.any { it.startsWith("info: Netatmo poll interval changed from 1 minute to 5 minutes") },
+   [a.settingsMap.pollIntervalMinutes, a.every, a.logs]]
+}
+
+test("interval: updated without Done, the next poll moves to 5 minutes and still reads") {
+  def a = validApp(pollIntervalMinutes: "1", selectedDeviceDnis: ["netatmo:STATION:STATION"])
+  a.apiAnswers << stations
+  a.poll()
+  [a.settingsMap.pollIntervalMinutes == "5" && a.unscheduled == ["poll"] && a.every == [[minutes: 5, handler: "poll"]] && a.apiCalls == 1,
+   [a.settingsMap.pollIntervalMinutes, a.unscheduled, a.every, a.apiCalls]]
+}
+
+test("interval: other settings are left alone") {
+  def results = ["Disabled", "5", "10", "15", "30"].collect { String v ->
+    def a = validApp(pollIntervalMinutes: v, selectedDeviceDnis: ["netatmo:STATION:STATION"])
+    a.apiAnswers << stations
+    a.initialize()
+    a.poll()
+    [v, a.settingsMap.pollIntervalMinutes, a.settingChanges, a.every*.minutes]
+  }
+  [results.every { it[1] == it[0] && !it[2] && it[3] == (it[0] == "Disabled" ? [] : [it[0] as Integer]) }, results]
+}
+
+test("interval: a stored 1-minute setting is read as 5 minutes before it's moved") {
+  def a = validApp(pollIntervalMinutes: "1")
+  [a.pollStatusText().contains("Polling every 5 minute(s).") && a.settingsMap.pollIntervalMinutes == "1", a.pollStatusText()]
+}
+
+// ── 0.6.4: latest sample of each webhook type, and versions on show ──────
+
+test("samples: the latest of each type is kept, newest first") {
+  def a = hookApp()
+  deliver(a, [push_type: "webhook_activation", user_id: "USER-1"])
+  a.advance(60000L)
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1", event_type: "first"])
+  a.advance(60000L)
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1", event_type: "second"])
+  Map samples = a.webhookSamples()
+  [samples.keySet() as List == ["NAMain-alarm_event", "webhook_activation"] && samples["NAMain-alarm_event"].json.contains("second") && !samples["NAMain-alarm_event"].json.contains("first"),
+   samples]
+}
+
+test("samples: at most 5 types, dropping the oldest") {
+  def a = hookApp()
+  (1..7).each { i -> deliver(a, [push_type: "type-${i}".toString(), user_id: "USER-1"]); a.advance(1000L) }
+  [a.webhookSamples().keySet() as List == ["type-7", "type-6", "type-5", "type-4", "type-3"], a.webhookSamples().keySet()]
+}
+
+test("samples: the one sample kept before 0.6.4 carries over, then is replaced by the new store") {
+  def a = hookApp()
+  a.atomicState.webhookLastPayload = [at: 1767225000000L, json: '{"push_type":"webhook_activation","user_id":"(hidden)"}']
+  boolean carried = a.webhookSamples().keySet() as List == ["webhook_activation"]
+  a.advance(1000L)
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1"])
+  [carried && a.webhookSamples().keySet() as List == ["NAMain-alarm_event", "webhook_activation"] && a.atomicState.webhookLastPayload == null,
+   [carried, a.webhookSamples(), a.atomicState.webhookLastPayload]]
+}
+
+test("samples: the page lists each type and hides IDs") {
+  def a = hookApp()
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1"])
+  String html = a.webhookSamplesHtml()
+  [html.contains("Latest webhook of each type") && html.contains("<b>NAMain-alarm_event</b>") && !html.contains("USER-1"), html]
+}
+
+test("samples: a long sample wraps instead of running off the page") {
+  def a = hookApp()
+  deliver(a, [push_type: "NAMain-alarm_event", user_id: "USER-1"])
+  String html = a.webhookSamplesHtml()
+  [html.contains("white-space:pre-wrap") && html.contains("word-break:break-all"), html]
+}
+
+test("samples: nothing to show before any webhook") {
+  [hookApp().webhookSamplesHtml() == null, ""]
+}
+
+test("version: the page shows the app version from the code") {
+  def a = app()
+  [a.versionText() == "<small>Netatmo Weather Station v${a.appVersion()}</small>".toString() && a.appVersion() ==~ /\d+\.\d+\.\d+/, a.versionText()]
+}
+
+test("version: every driver reports its version with each update from the app") {
+  def results = ["BaseStation", "OutdoorModule", "IndoorModule", "RainGauge", "WindGauge"].collect { String n ->
+    def d = driver(n)
+    d.updatedFromParent([dashboard: [:], metadata: [:], units: [:]])
+    [n, d.attrs.driverVersion]
+  }
+  String appVersion = app().appVersion()
+  [results.every { it[1] == appVersion }, results]
 }
 
 println(ran == 0 ? "no tests match '$filter'" : failures ? "$failures of $ran FAILED" : "all $ran passed")

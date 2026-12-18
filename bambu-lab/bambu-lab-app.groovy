@@ -105,7 +105,13 @@ def mainPage() {
             input name: "logEnable", type: "bool", title: "Enable debug logging", defaultValue: false
         }
         section("Dashboard Tiles") { paragraph tileInfo }
+        section("") { paragraph versionText() }
     }
+}
+
+// Read from VERSION, not state, so it's right straight after a code update, before Done
+private String versionText() {
+    return "<small>Bambu Lab Printer v${VERSION}</small>"
 }
 
 def notificationsPage() {

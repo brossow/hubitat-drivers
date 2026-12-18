@@ -20,6 +20,14 @@
       "tags": ["Pets & Animals", "Cloud", "Monitoring"]
     },
     {
+      "id": "2245959e-ac1c-4e16-af0a-1d4eb3b13630",
+      "name": "Holmes Wemo Heater",
+      "category": "Integrations",
+      "location": "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/holmes-wemo-heater/packageManifest.json",
+      "description": "Local control of Holmes space heaters with built-in Wemo (HRH7404), no cloud needed.",
+      "tags": ["LAN", "Climate Control", "Temperature & Humidity"]
+    },
+    {
       "id": "a1144b49-00b4-44e4-8987-b4bc4e035dfb",
       "name": "Netatmo Weather Station",
       "category": "Integrations",

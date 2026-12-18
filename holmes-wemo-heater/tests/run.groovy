@@ -158,7 +158,7 @@ test("parse: attributes come out of a singly or doubly escaped list") {
 test("poll: a GetAttributes answer fills in every attribute") {
   def d = fresh(); d.poll(); answerAll(d)
   Map want = [heaterMode: "high", thermostatMode: "heat", switch: "on", temperature: 63.0, heatingSetpoint: 70,
-              thermostatSetpoint: 70, timeRemaining: 0, thermostatOperatingState: "heating", healthStatus: "online", signalStrength: 47]
+              thermostatSetpoint: 70, timeRemaining: 0, heaterTimer: 0, runMode: "off", thermostatOperatingState: "heating", healthStatus: "online", signalStrength: 47]
   Map got = want.collectEntries { k, v -> [k, d.attrs[k]] }
   [got.toString() == want.toString(), got]
 }
@@ -194,6 +194,15 @@ test("poll: every mode code maps to its name") {
 test("poll: timer minutes become timeRemaining") {
   def d = ready(); d.poll(); answerAll(d, [TimeRemaining: 59, AutoOffTime: 59])
   [d.attrs.timeRemaining == 59, d.attrs]
+}
+
+test("heaterTimer: shows the heater's own timer apart from the driver's, and back to 0") {
+  def d = ready(); d.setAutoOffTimer(30); drainSets(d)
+  d.poll(); answerAll(d, [TimeRemaining: 119, AutoOffTime: 120])
+  def set = [d.attrs.heaterTimer, d.attrs.timeRemaining]
+  boolean warned = d.logs.any { it.contains("ignores remote requests to cancel it") }
+  d.poll(); answerAll(d, [TimeRemaining: 0, AutoOffTime: 0])
+  [set == [119, 30] && warned && d.attrs.heaterTimer == 0, [set, d.attrs.heaterTimer, d.logs]]
 }
 
 test("initialize: the network ID is the IP address in hex (the reported MAC is one off from the real one)") {

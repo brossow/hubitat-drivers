@@ -79,6 +79,7 @@ metadata {
         capability "Initialize"
 
         attribute "heaterMode",    "enum", ["off", "frostProtect", "high", "low", "ecoSmart"]
+        attribute "heaterTimer",   "number"   // minutes left on a timer set with the heater's own buttons; 0 = none. It ends in a real off.
         attribute "timeRemaining", "number"   // minutes until an auto-off timer ends (the driver's or the heater's own); 0 = none
         attribute "healthStatus",  "enum", ["online", "offline"]
         attribute "overheatProtection", "enum", ["normal", "setpointLowered", "frostProtect", "emergency"]
@@ -312,8 +313,8 @@ def cancelAutoOffTimer() {
     }
     int theirs = (state.heaterTimer ?: 0) as int
     if (theirs > 0) {
-        log.warn "${device.displayName}: a timer set on the heater itself has ${theirs} min left. The heater can't cancel it remotely " +
-                 "without switching off, which would take it off Wi-Fi, so cancel it with the heater's own buttons."
+        log.warn "${device.displayName}: a timer set on the heater itself has ${theirs} min left. The heater ignores remote " +
+                 "requests to cancel it, so cancel it with the heater's own buttons."
     }
 }
 
@@ -657,9 +658,11 @@ boolean applyAttributes(Map a, String source = "poll") {
         int theirs = a.TimeRemaining as int
         if (theirs > 0 && !((state.heaterTimer ?: 0) as int)) {
             log.warn "${device.displayName}: a timer was set on the heater itself (${theirs} min). When it runs out the heater turns fully off " +
-                     "and drops off Wi-Fi until someone presses its power button. Cancel it at the heater, or use this driver's timer instead."
+                     "and drops off Wi-Fi until someone restarts it at the heater. The heater ignores remote requests to cancel it, so cancel it " +
+                     "with the heater's own buttons, and use this driver's timer instead."
         }
         state.heaterTimer = theirs
+        sendIfChanged("heaterTimer", theirs, theirs ? "heater's own timer: ${theirs} min left" : "heater's own timer is off", "min")
         showTimeRemaining()
     }
     updateOperatingState(mode ?: prevMode, temp, set)

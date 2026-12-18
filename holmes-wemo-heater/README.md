@@ -14,7 +14,7 @@ So this driver doesn't turn the heater fully off unless you've told it to, and n
 
 - **By default, Off puts the heater in Frost Protect.** It stays on Wi-Fi and only heats if the room drops below 40 °F (4 °C). The device shows `switch` off and `thermostatMode` off, so dashboards, rules and voice assistants treat it as off.
 - **To have Off really turn the heater off**, choose *Really off* under **What Off does** in Preferences, save, then tick the confirmation that appears and save again. Only do this if someone will always be around to press the power button.
-- **The auto-off timer runs on the hub**, not in the heater, and when it ends it does what Off does. The heater's own timer always ends in a real off, so the driver never sets it. If someone sets it with the heater's buttons, the driver logs a warning.
+- **The auto-off timer runs on the hub**, not in the heater, and when it ends it does what Off does. The heater's own timer always ends in a real off, so the driver never sets it. If someone sets it with the heater's buttons, the driver logs a warning and shows it in `heaterTimer`, so a rule can alert you.
 
 The driver can't do anything about a power cut (see [After a power cut](#after-a-power-cut)) or someone pressing the heater's power button. If the heater stops answering after being seen off, the log says the power button is needed.
 
@@ -62,6 +62,7 @@ When you save the IP address, the driver changes the device's **Device Network I
 | `temperature` | number | Room temperature from the heater's own sensor, in whole degrees. While the heater holds a setpoint the reading flips back and forth every minute or two, often by 2 °F, so a change of 1–2 °F is shown once it has held for 5 minutes; a change of 3 °F or more is shown at once. `thermostatOperatingState` and overheat protection use every reading. |
 | `thermostatOperatingState` | heating, idle | Heating when the heater is on and the room is below the setpoint. The heater doesn't report whether its element is running, so this follows its thermostat's logic. |
 | `runMode` | on, off | On while the heater is in continuous Run (its panel pressed past 85 °F, where `heatingSetpoint` reads 85). Setting a setpoint ends Run. |
+| `heaterTimer` | minutes | Left on a timer set with the heater's own buttons, which ends in a real off. 0 when none is running. See [The auto-off timer](#the-auto-off-timer). |
 | `timeRemaining` | minutes | Until an auto-off timer ends: the driver's, or one set on the heater's buttons, whichever is sooner. 0 when none is running. |
 | `healthStatus` | online, offline | Offline after two checks in a row get no answer |
 | `overheatProtection` | normal, setpointLowered, frostProtect, emergency | Which stage of [overheat protection](#overheat-protection) is in effect |
@@ -105,7 +106,9 @@ In EcoSmart the heater chooses between High and Low itself to hold the setpoint.
 
 The timer runs on the hub, keeps going through Save Preferences and hub restarts, and counts down in `timeRemaining` once a minute. When it ends it does what Off does, so by default the heater goes to Frost Protect and stays reachable.
 
-The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `timeRemaining` and logs a warning. It can't cancel it remotely, because the heater's only way to cancel its timer is switching off. Cancel it at the heater.
+The heater has its own timer too, but when that runs out the heater turns fully off and drops off Wi-Fi. The driver never sets it. If someone sets it with the heater's buttons, the driver shows its minutes in `heaterTimer` (and in `timeRemaining`, if it ends first) and logs a warning. The heater accepts remote requests to cancel the timer but ignores them; changing the mode doesn't clear it either. Cancel it at the heater.
+
+To hear about it right away, use a rule: *when heaterTimer is greater than 0, send me a notification*.
 
 ## Overheat protection
 

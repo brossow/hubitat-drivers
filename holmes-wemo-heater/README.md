@@ -86,7 +86,11 @@ The device's **Data** section also shows the heater's firmware, model, brand and
 | **Cancel Auto Off Timer** | Cancels the driver's timer. A timer set on the heater's own buttons can only be cancelled there. |
 | **Refresh** | Reads everything again |
 
-Cooling, fan and schedule commands are part of Hubitat's Thermostat capability, but this heater can't do them. They log a warning and do nothing.
+### Why there are cooling and fan commands
+
+The Commands tab also lists cooling, fan and schedule commands: Set Cooling Setpoint, Cool, Auto, Emergency Heat, Fan On, Fan Circulate, Fan Auto, Set Thermostat Fan Mode and Set Schedule. This heater can't do any of them. They log a warning and change nothing. The exceptions are Fan Auto and fan mode auto, which are accepted quietly because auto already describes the heater's fan, so rules that send them don't fill the log.
+
+They're there because the driver uses Hubitat's Thermostat capability. That's what lets the heater show up as a thermostat: on a Dashboard thermostat tile, in Rule Machine's thermostat actions, and in other apps that look for thermostats. Hubitat lists every command a capability defines, and a driver can't hide or remove any of them. The only way to get rid of the extra commands would be to drop the Thermostat capability, and the heater would then lose all of that.
 
 ### Frost Protect
 

@@ -33,7 +33,7 @@
 import groovy.transform.Field
 import groovy.json.JsonOutput
 
-@Field static final String VERSION = "0.1.0"
+@Field static final String VERSION = "0.1.1"
 @Field static final List   PORTS = [49153, 49152, 49154, 49155]   // the heater picks one when it starts
 @Field static final Map    MODE_NAMES = [0: "off", 1: "frostProtect", 2: "high", 3: "low", 4: "ecoSmart"]
 @Field static final List   HEAT_MODES = ["high", "low", "ecoSmart"]   // what "on" can mean
@@ -70,6 +70,7 @@ metadata {
         namespace: "brossow",
         author:    "brossow",
         importUrl: "https://raw.githubusercontent.com/brossow/hubitat-drivers/main/holmes-wemo-heater/holmes-wemo-heater.groovy",
+        singleThreaded: true   // replies and commands must not overwrite each other's state
     ) {
         capability "Actuator"
         capability "Sensor"
@@ -574,7 +575,7 @@ def subscribeResponse(resp) {
     try {
         Map msg = parseLanMessage(resp.description)
         h = (msg?.headers ?: [:]).collectEntries { k, v -> [k?.toString()?.toUpperCase(), v] }
-        status = msg?.status as Integer
+        status = httpStatus(msg)
     } catch (Exception e) {
         logDebug "subscription answer unreadable: ${e.message}"
     }
@@ -590,6 +591,16 @@ def subscribeResponse(resp) {
         runIn(1, "poll")
         runIn(2, "subscribe")
     }
+}
+
+// The hub gives the status line of these answers as the first header, with no value
+// ("HTTP/1.1 412 PRECONDITION FAILED"), and leaves `status` out.
+private static Integer httpStatus(Map msg) {
+    if (msg?.status) return msg.status as Integer
+    String line = msg?.headers?.keySet()?.find { it?.toString()?.toUpperCase()?.startsWith("HTTP/") }
+    if (!line) return null
+    def m = line =~ /(?i)^HTTP\/\S+\s+(\d{3})/
+    return m.find() ? m.group(1) as Integer : null
 }
 
 private void unsubscribe() {

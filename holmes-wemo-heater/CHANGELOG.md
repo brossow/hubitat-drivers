@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - Unreleased
+
+- **Live updates come back after the heater forgets the hub.** The heater drops the hub's subscription when it restarts, or when the hub is away for more than half an hour. The driver didn't recognize the heater's refusal, so it kept renewing a dead subscription, and changes made at the heater showed up only at the regular check. It now subscribes again.
+- With live updates working again, switching the heater to Frost Protect with its own buttons no longer gets logged as coming back from a power cut or restart.
+- The driver now handles one thing at a time, so a reply from the heater can't undo a change the driver just saved (Initialize couldn't clear the dead subscription because of this).
+
 ## [0.1.0] - 2026-12-18
 
 First version.

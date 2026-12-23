@@ -492,9 +492,12 @@ test("restart: without events known to work, a poll change alone doesn't count (
   [!named(d, "resumedInFrostProtect").contains("true"), d.events]
 }
 
+// As a hub really delivers it (captured 2026-12-22): no `status`, and the status line is a header name
+@groovy.transform.Field Map REFUSED = [headers: ["HTTP/1.1 412 PRECONDITION FAILED": null, "CONTENT-LENGTH": "58"]]
+
 test("restart: a refused subscription renewal counts") {
   def d = ready(); d.state.sid = "uuid:old"
-  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 412, headers: [:]])))
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson(REFUSED)))
   boolean polls = d.scheduled.poll == 1
   d.poll(); answerAll(d, [Mode: 1, SetTemperature: "40.0"])
   [polls && named(d, "resumedInFrostProtect") == ["true"], d.events]
@@ -814,7 +817,7 @@ test("events: a push without attributes asks for the full state") {
 test("subscribe: first time sends CALLBACK to the hub; later ones renew by SID") {
   def d = ready(); d.subscribe()
   Map first = d.hubCommands[0].params
-  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 200, headers: [sid: "uuid:abc"]])))
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([headers: ["HTTP/1.1 200 OK": null, SID: "uuid:abc"]])))
   d.subscribe()
   Map second = d.hubCommands[1].params
   [first.method == "SUBSCRIBE" && first.path == "/upnp/event/basicevent1" && first.headers.CALLBACK == "<http://192.0.2.2:39501/>" && first.headers.NT == "upnp:event" &&
@@ -823,8 +826,21 @@ test("subscribe: first time sends CALLBACK to the hub; later ones renew by SID")
 
 test("subscribe: a refused renewal starts a new subscription") {
   def d = ready(); d.state.sid = "uuid:old"
-  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 412, headers: [:]])))
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson(REFUSED)))
   [d.state.sid == null && d.scheduled.subscribe == 2, [d.state, d.scheduled]]
+}
+
+test("subscribe: an answer with a plain status, or with nothing readable, is handled") {
+  def d = ready(); d.state.sid = "uuid:old"
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([headers: [:]])))
+  boolean kept = d.state.sid == "uuid:old"
+  d.subscribeResponse(gcl.loadClass("FakeHubResponse").newInstance(description: JsonOutput.toJson([status: 412, headers: [:]])))
+  [kept && d.state.sid == null, d.state]
+}
+
+test("definition: runs one thing at a time, so a reply can't restore state another run cleared") {
+  String src = new File(args[0]).text
+  [src =~ /singleThreaded:\s*true/ ? true : false, "singleThreaded missing"]
 }
 
 test("subscribe: off in Preferences means no subscription") {

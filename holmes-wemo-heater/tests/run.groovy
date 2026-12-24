@@ -97,6 +97,10 @@ Map base = [Mode: 2, Temperature: "63.0", SetTemperature: "70.0", AutoOffTime: 0
 def heaterState = { Map more = [:] -> envelope("GetAttributes", attrList(base + more)) }
 def setOk = envelope("SetAttributes", "<attributeList>0</attributeList>")
 def info = envelope("GetInformation", "<Information>" + esc("<Device><DeviceInformation><firmwareVersion>WeMo_WW_2.00.0000.PVT-OWRT-Smart</firmwareVersion><macAddress>0200005E0001</macAddress><FriendlyName>Test Heater</FriendlyName><brandName>Holmes</brandName><productName>HeaterA</productName></DeviceInformation></Device>") + "</Information>")
+// Stored schedules, as the heater sends them (the first is what the Wemo app left on a real one)
+def rule = { Map r -> "<rule><id>${r.id}</id><name>${r.name}</name><template>do</template><min_version>1</min_version><max_version>2</max_version><enabled>${r.enabled != false}</enabled><parameters><when-days>${r.days ?: 'monday,tuesday,wednesday,thursday,friday,saturday,sunday'}</when-days><when-time>${r.from != null ? r.from : 77400}</when-time><when-duration>${r.secs ?: 34200}</when-duration><action-start><![CDATA[attribute.Mode='${r.mode ?: 'High'}' attribute.SetTemperature=${r.temp ?: 66} ]]></action-start><action-done><![CDATA[attribute.Mode='FrostProtect' attribute.SetTemperature=40 ]]></action-done></parameters></rule>".toString() }
+def rulesReply = { List rs = [] -> envelope("GetRules", "<ruleList>" + esc('<rules xmlns="http://www.belkin.com/2014/wemo/rulestng">' + rs.collect { rule(it) }.join("") + "</rules>") + "</ruleList>") }
+Map leftover = [id: "heat", name: "Heat"]
 def signal = envelope("GetSignalStrength", "<SignalStrength>47</SignalStrength>")
 
 // Answer the oldest queued request
@@ -110,7 +114,7 @@ def answerAll = { d, Map more = [:] ->
   int guard = 0
   while (d.pending && guard++ < 50) {
     String a = d.pending[0][2].action
-    answer(d, 200, a == "GetAttributes" ? heaterState(more) : a == "GetInformation" ? info : a == "GetSignalStrength" ? signal : setOk)
+    answer(d, 200, a == "GetAttributes" ? heaterState(more) : a == "GetInformation" ? info : a == "GetSignalStrength" ? signal : a == "GetRules" ? rulesReply() : setOk)
   }
 }
 // The heater doesn't answer, nor the driver's one retry of the same request
@@ -217,7 +221,7 @@ test("refresh: GetInformation saves device data, including the reported MAC, but
 
 test("refresh: one request each, no duplicate signal reading") {
   def d = fresh(); d.refresh()
-  [actions(d).sort() == ["GetAttributes", "GetInformation", "GetSignalStrength"], actions(d)]
+  [actions(d).sort() == ["GetAttributes", "GetInformation", "GetRules", "GetSignalStrength"], actions(d)]
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────
@@ -913,6 +917,118 @@ test("overheat cap: a room limit under 62 °F holds 60 and warns on save") {
   d.updated()
   d.setHeatingSetpoint(70)
   [drainSets(d).contains([SetTemperature: 60]) && d.logs.any { it.contains("too low to keep the setpoint under it") }, d.logs]
+}
+
+// ── Schedules stored in the heater ────────────────────────────────────────
+
+// Reads the heater's schedules (the heater holds `rs`), then forgets the logs
+def holding = { List rs, Map settings = [:] ->
+  def d = ready(settings); d.state.remove("rules"); d.refresh()
+  while (d.pending) { String a = d.pending[0][2].action; answer(d, 200, a == "GetRules" ? rulesReply(rs) : a == "GetInformation" ? info : a == "GetSignalStrength" ? signal : heaterState()) }
+  d
+}
+def sentRules = { d -> d.unescape(d.pending[0][1].body as String) }
+
+test("schedules: asks for all of them (with no argument the heater wrongly says there are none)") {
+  def d = fresh(); d.refresh()
+  def p = d.pending.find { it[2].action == "GetRules" }[1]
+  [p.path == "/upnp/control/rules1" && p.body.contains("<ruleList>all</ruleList>") && p.headers.SOAPACTION == '"urn:Belkin:service:rules:1#GetRules"', p]
+}
+
+test("schedules: one left by the Wemo app is shown and warned about once") {
+  def d = holding([leftover])
+  int warned = d.logs.count { it.startsWith("warn") && it.contains("even without Hubitat") }
+  d.refresh(); d.pending.removeAll { it[2].action != "GetRules" }; answer(d, 200, rulesReply([leftover]))
+  [d.attrs.storedSchedules == "Heat: every day 9:30 PM–7:00 AM, High 66.0°F" && warned == 1 && d.logs.count { it.contains("even without Hubitat") } == 1, [d.attrs, d.logs]]
+}
+
+test("schedules: none reads as none, and either empty answer counts") {
+  def d = holding([]); def a = d.attrs.storedSchedules
+  def e = holding([leftover]); e.refresh(); e.pending.removeAll { it[2].action != "GetRules" }
+  answer(e, 200, envelope("GetRules", "<ruleList>" + esc("<errorCode>-501</errorCode><errorString>RuleList is Empty!</errorString>") + "</ruleList>"))
+  [a == "none" && e.attrs.storedSchedules == "none", [a, e.attrs]]
+}
+
+test("schedules: a disabled one and part of a week read right") {
+  def d = holding([[id: "x", name: "Den", days: "monday,friday", from: 0, secs: 43200, mode: "Low", enabled: false]])
+  [d.attrs.storedSchedules == "Den: Mon Fri 12:00 AM–12:00 PM, Low 66.0°F (disabled)" && !d.logs.any { it.startsWith("warn") }, [d.attrs, d.logs]]
+}
+
+test("schedules: read again every half hour, not at every check") {
+  def d = holding([]); d.poll(); def soon = actions(d).contains("GetRules"); answerAll(d)
+  d.advance(31 * 60000L); d.poll()
+  [!soon && actions(d).contains("GetRules"), actions(d)]
+}
+
+test("set schedule: sends a whole rule that ends in Frost Protect, and reports what the heater then holds") {
+  def d = holding([]); d.logs.clear()
+  d.setStoredSchedule("21:30", "7:00 AM", "ecoSmart", 66, "weekdays", "Night")
+  String b = sentRules(d)
+  boolean sent = b.contains("<id>hubitat1</id><name>Night</name>") && b.contains("<when-time>77400</when-time><when-duration>34200</when-duration>") &&
+    b.contains("<when-days>monday,tuesday,wednesday,thursday,friday</when-days>") && b.contains("Mode='EcoSmart' attribute.SetTemperature=66 ") &&
+    b.contains("<action-done><![CDATA[attribute.Mode='FrostProtect' attribute.SetTemperature=40 ")
+  answer(d, 200, envelope("SetRules", "<ruleList>ok</ruleList>"))
+  answer(d, 200, rulesReply([[id: "hubitat1", name: "Night", mode: "EcoSmart"]]))
+  [sent && d.logs.count { it.startsWith("warn") && it.contains("runs even without Hubitat") } == 1, [b, d.logs]]
+}
+
+test("set schedule: the same name replaces, a new name gets a free id") {
+  def d = holding([leftover, [id: "hubitat1", name: "Den"]])
+  d.setStoredSchedule("6:00", "8:00", "high", 65); String same = sentRules(d); d.pending.clear()
+  d.setStoredSchedule("6:00", "8:00", "high", 65, null, "New"); String other = sentRules(d)
+  [same.contains("<id>heat</id>") && other.contains("<id>hubitat2</id>"), [same, other]]
+}
+
+test("set schedule: the setpoint stays under the room limit") {
+  def d = holding([], [maxRoomTemp: 74])
+  d.setStoredSchedule("6:00", "8:00", "high", 80); String hi = sentRules(d); d.pending.clear()
+  d.setStoredSchedule("6:00", "8:00", "high", 50); String lo = sentRules(d)
+  [hi.contains("SetTemperature=72 ") && lo.contains("SetTemperature=60 "), [hi, lo]]
+}
+
+test("set schedule: bad input sends nothing and says why") {
+  def d = holding([]); d.logs.clear()
+  [["25:00", "7:00", "high", 66], ["9", "7:00", "high", 66], ["13 PM", "7:00", "high", 66], ["7:00", "7:00 AM", "high", 66], ["6:00", "7:00", "off", 66],
+   ["6:00", "7:00", "frostProtect", 66], ["6:00", "7:00", "high", "x"], ["6:00", "7:00", "high", 66, "mon,blah"], ["6:00", "7:00", "high", 66, null, "all"]].each { d.setStoredSchedule(*it) }
+  [d.pending.isEmpty() && d.logs.count { it.contains("stored schedule not set") } == 9, [actions(d), d.logs]]
+}
+
+test("set schedule: times and days in the forms people type") {
+  def d = fresh()
+  List t = ["21:30", "9:30 PM", "9:30pm", "9 p.m.", "12:00 AM", "12 pm", "0:05"].collect { d.secondsOfDay(it) }
+  List days = ["mon, Tuesday,thurs", "weekends", "", "Every day"].collect { d.daysFrom(it)?.size() }
+  [t == [77400, 77400, 77400, 75600, 0, 43200, 300] && days == [3, 2, 7, 7], [t, days]]
+}
+
+test("set schedule: warns when it overlaps or touches another, across midnight and the week's end too") {
+  def warned = { Map other, List args -> def d = holding([other]); d.logs.clear(); d.setStoredSchedule(*args); d.pending.size() == 1 && d.logs.any { it.contains("no gap between them") } }
+  Map night = [id: "n", name: "Night"], sunday = [id: "n", name: "Night", days: "sunday"]
+  List got = [warned(night, ["7:00", "8:00", "high", 65, null, "Day"]), warned(night, ["6:00", "8:00", "high", 65, "tue", "Day"]), warned(sunday, ["7:00", "8:00", "high", 65, "mon", "Day"]),
+              warned(night, ["7:05", "21:25", "high", 65, null, "Day"]), warned(sunday, ["7:00", "8:00", "high", 65, "tue", "Day"]), warned(night, ["7:00", "8:00", "high", 65, null, "Night"]),
+              warned(night + [enabled: false], ["7:00", "8:00", "high", 65, null, "Day"])]
+  [got == [true, true, true, false, false, false, false], got]
+}
+
+test("delete schedule: by name or all, sent as rules with only an id") {
+  def d = holding([leftover, [id: "b", name: "Den"]])
+  d.deleteStoredSchedule("heat"); String one = sentRules(d); d.pending.clear()
+  d.deleteStoredSchedule("all"); String all = sentRules(d); d.pending.clear()
+  d.deleteStoredSchedule("nope")
+  [one.contains("<rule><id>heat</id></rule></rules>") && !one.contains("<id>b</id>") && all.contains("<rule><id>heat</id></rule><rule><id>b</id></rule>") && d.pending.isEmpty(), [one, all]]
+}
+
+test("delete schedule: if the heater says yes but keeps it, the log says it was NOT deleted") {
+  def d = holding([leftover]); d.logs.clear()
+  d.deleteStoredSchedule("Heat"); answer(d, 200, envelope("SetRules", "<ruleList>Successful!</ruleList>")); answer(d, 200, rulesReply([leftover]))
+  [d.logs.any { it.startsWith("warn") && it.contains("was NOT deleted") }, d.logs]
+}
+
+test("schedules: a change the heater misses is warned about and not sent later") {
+  def d = holding([]); d.logs.clear()
+  d.setStoredSchedule("6:00", "8:00", "high", 65); noAnswer(d)
+  boolean warned = d.logs.any { it.contains("may not have been saved") }
+  d.poll(); answerAll(d)
+  [warned && !d.state.missed && !actions(d).contains("SetRules"), [d.logs, d.state]]
 }
 
 println "\n${ran - failures}/${ran} passed"

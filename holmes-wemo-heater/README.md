@@ -25,6 +25,7 @@ The driver can't do anything about a power cut (see [After a power cut](#after-a
 - On/off switch, with Off that keeps the heater reachable (see above)
 - Auto-off timer, run by the hub: set it, see the minutes left, cancel it
 - Live updates: the heater tells the hub about changes as they happen, including ones made with the buttons on the heater
+- Schedules stored in the heater itself, such as ones left over from the Wemo app: see them, delete them, or set one
 - Overheat protection: a room-temperature limit you choose, enforced in stages
 - Online/offline status, and Wi-Fi signal strength
 
@@ -69,6 +70,7 @@ When you save the IP address, the driver changes the device's **Device Network I
 | `resumedInFrostProtect` | true, false | True when the heater came back from an outage or restart in Frost Protect after it had been heating. A power cut shows as `healthStatus` offline instead. See [When the heater comes back](#when-the-heater-comes-back). |
 | `signalStrength` | 0–100 | Wi-Fi signal as the heater reports it; checked every 30 minutes |
 | `supportedThermostatModes`, `supportedThermostatFanModes`, `thermostatFanMode` | | Fixed values the Thermostat capability expects |
+| `storedSchedules` | text | Schedules kept in the heater itself, which run even without Hubitat; `none` when there are none. Checked every 30 minutes. See [Schedules stored in the heater](#schedules-stored-in-the-heater). |
 | `driverVersion` | | This driver's version |
 
 The device's **Data** section also shows the heater's firmware, model, brand and the name it was given in the Wemo app.
@@ -84,6 +86,8 @@ The device's **Data** section also shows the heater's firmware, model, brand and
 | **Set Thermostat Mode** | off or heat. Other thermostat modes log a warning and do nothing. |
 | **Set Auto Off Timer** | After 1–1440 minutes, does what Off does. If the heater is off or in Frost Protect, it's turned on first. |
 | **Cancel Auto Off Timer** | Cancels the driver's timer. A timer set on the heater's own buttons can only be cancelled there. |
+| **Set Stored Schedule** | Makes or changes a schedule in the heater itself. **It runs even without Hubitat.** See [Schedules stored in the heater](#schedules-stored-in-the-heater). |
+| **Delete Stored Schedule** | Deletes a schedule from the heater, by name, or `all` |
 | **Refresh** | Reads everything again |
 
 ### Why there are cooling and fan commands
@@ -101,6 +105,30 @@ A setpoint sent while the heater is in Frost Protect is saved for later and used
 ### Schedules: set heat mode, not just the setpoint
 
 While the heater is off (or in Frost Protect, when that's what Off means), a new setpoint is saved but doesn't make it heat. A schedule that only changes the setpoint, such as "70 °F at 4 PM", won't warm the room if the heater is off at the time. Have the schedule (Thermostat Scheduler, a rule) set the mode to heat or turn the switch on too.
+
+### Schedules stored in the heater
+
+**These run in the heater, even without Hubitat.** The heater turns itself on and off by its own clock, every week, whether or not the hub is running. Hubitat's rules and modes can't stop one from starting. Only deleting it does.
+
+**Is your heater turning itself on?** A schedule made in the Wemo app is stored in the heater, and it keeps running now that the app is gone. Look at `storedSchedules` on the device page. If it lists one you don't want, run **Delete Stored Schedule** with its name, or `all`.
+
+**For most schedules, use Hubitat instead** (Rule Machine, Thermostat Scheduler). Those can take the mode, who's home or a window sensor into account, and you can pause them. A stored schedule makes sense only if the heater should keep to it with no hub.
+
+To make or change one, use **Set Stored Schedule**:
+
+- **Start** and **End**: such as `21:30` or `9:30 PM`. An end earlier than the start means the next day.
+- **Mode** and **Setpoint**: the setpoint is kept 2 °F under your room limit, like any other. If you lower the limit later, the driver corrects the setpoint when the schedule starts, but only while the hub can reach the heater.
+- **Days**: such as `mon,tue,fri`, `weekdays` or `weekends`. Blank means every day.
+- **Name**: blank means *Heat*. Using the name of a stored schedule replaces that schedule.
+
+Good to know:
+
+- At the end time the heater goes to Frost Protect, never a real off, so it stays on Wi-Fi.
+- The end time switches the heater to Frost Protect even if you turned the heat on yourself in the meantime.
+- Leave a few minutes between schedules. If one starts just as another ends, the second doesn't heat (we tested this on a real heater). The log warns when two overlap or touch.
+- The heater sets its clock from the internet and keeps its own time zone from when it was set up. Check that a new schedule starts when it should, and check again when daylight saving time changes.
+- After a power cut the heater doesn't heat until someone restarts it by hand (see [After a power cut](#after-a-power-cut)), schedule or not.
+- After every change the driver reads the schedules back from the heater. If the heater didn't take the change, the log says so. A change the heater misses isn't sent later, so do it again.
 
 ### EcoSmart
 
@@ -207,6 +235,7 @@ Notes from pywemo's documentation: the password must be for a WPA2 (AES) network
 - **`healthStatus` is offline after the heater was off.** That's expected: a heater that's off turns off its Wi-Fi. Press its power button. It comes back in the mode and setpoint it had.
 - **`healthStatus` is offline.** Check that the heater is plugged in and on Wi-Fi, that its IP address hasn't changed, and that the hub can reach it (see [Before you start](#before-you-start)). A request the heater drops is tried once more before it counts, and the driver moves to another port only when the current one is closed.
 - **Changes made on the heater take a few minutes to show up.** Live updates aren't arriving. Check that the heater can reach the hub on TCP 39501, and that the device's Device Network Id (shown under **Device Information** on the device page) is the heater's IP address in hex (8 characters). Polling keeps everything correct in the meantime.
+- **The heater turns itself on.** It may have a schedule stored in it. See [Schedules stored in the heater](#schedules-stored-in-the-heater).
 - **The setpoint jumped to 40 °F.** The heater was put into Frost Protect, maybe from its buttons. See [Frost Protect](#frost-protect).
 
 ## Tests

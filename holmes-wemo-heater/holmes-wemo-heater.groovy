@@ -28,12 +28,18 @@
  * this driver's Off is Frost Protect, which keeps the heater reachable. Really off has
  * to be chosen, and confirmed, in Preferences. The driver's auto-off timer runs on the
  * hub and ends in that same Off; it never uses the heater's own timer.
+ *
+ * Schedules made in the Wemo app are stored in the heater and keep running with the app gone
+ * and with no hub at all. The driver shows them (storedSchedules) and can set or delete them:
+ *   - urn:Belkin:service:rules:1 GetRules needs a ruleList argument; without one the heater
+ *     says "RuleList is Empty!" even when it isn't
+ *   - SetRules adds a rule or replaces the one with the same id; a rule with only an id deletes it
  */
 
 import groovy.transform.Field
 import groovy.json.JsonOutput
 
-@Field static final String VERSION = "0.1.1"
+@Field static final String VERSION = "0.2.0"
 @Field static final List   PORTS = [49153, 49152, 49154, 49155]   // the heater picks one when it starts
 @Field static final Map    MODE_NAMES = [0: "off", 1: "frostProtect", 2: "high", 3: "low", 4: "ecoSmart"]
 @Field static final List   HEAT_MODES = ["high", "low", "ecoSmart"]   // what "on" can mean
@@ -50,6 +56,9 @@ import groovy.json.JsonOutput
 // Health per device, shared by the replies that arrive together, so "back online" is logged once
 @Field static final java.util.concurrent.ConcurrentHashMap HEALTH = new java.util.concurrent.ConcurrentHashMap()
 @Field static final int    SIGNAL_EVERY_MS = 30 * 60 * 1000
+@Field static final int    RULES_EVERY_MS = 30 * 60 * 1000   // how often schedules stored in the heater are read again
+@Field static final String RULES_NS = "http://www.belkin.com/2014/wemo/rulestng"
+@Field static final List   DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 @Field static final long   OWN_CHANGE_MS = 2 * 60 * 1000   // a mode change this soon after we set one is ours
 @Field static final int    TEMP_SETTLE_S = 300   // a 1 °F change in room temperature is reported once it has held this long
 @Field static final int    TEMP_JUMP_F = 3       // a change this big is reported at once (the heater steps 2 °F at a time)
@@ -88,6 +97,7 @@ metadata {
         attribute "resumedInFrostProtect", "enum", ["true", "false"]   // came back from an outage or restart in Frost Protect when it had been heating
         attribute "runMode", "enum", ["on", "off"]   // on = the heater is in continuous Run (panel pressed past 85 °F), as it reports
         attribute "signalStrength", "number"  // Wi-Fi signal as the heater reports it (0–100)
+        attribute "storedSchedules", "string"   // schedules kept in the heater itself, which run without Hubitat; "none" when there are none
         attribute "driverVersion", "string"
 
         // No "off" here on purpose: Off (the Switch/Thermostat command) is the one way to switch
@@ -96,6 +106,14 @@ metadata {
                                    description: "Frost Protect holds the room at 40 °F; EcoSmart lets the heater choose High or Low. To switch off, use Off."]]
         command "setAutoOffTimer", [[name: "minutes*", type: "NUMBER", description: "After this many minutes (1–1440), do what Off does (see Preferences). Turns the heater on if it's off."]]
         command "cancelAutoOffTimer"
+        command "setStoredSchedule", [
+            [name: "start*", type: "STRING", description: "<b>STORED IN THE HEATER: it runs EVEN WITHOUT HUBITAT</b>, every week until you delete it, and Hubitat's rules and modes can't stop it from starting. For most schedules, use a Hubitat rule instead. Start time, such as 21:30 or 9:30 PM"],
+            [name: "end*", type: "STRING", description: "End time, such as 7:00 or 7:00 AM. The heater then goes to Frost Protect."],
+            [name: "mode*", type: "ENUM", constraints: ["high", "low", "ecoSmart"]],
+            [name: "setpoint*", type: "NUMBER", description: "Heating setpoint, in your hub's units"],
+            [name: "days", type: "STRING", description: "Such as mon,tue,fri or weekdays or weekends. Blank means every day."],
+            [name: "name", type: "STRING", description: "Blank means Heat. Using a stored schedule's name replaces that schedule."]]
+        command "deleteStoredSchedule", [[name: "name*", type: "STRING", description: "The name of a schedule stored in the heater (see storedSchedules), or all"]]
     }
 
     preferences {
@@ -222,10 +240,12 @@ def refresh() {
     soap("deviceinfo", "GetInformation")
     soap("deviceevent", "GetAttributes")
     soap("basicevent", "GetSignalStrength")
+    readSchedules()
 }
 
 def poll() {
     soap("deviceevent", "GetAttributes")
+    if (now() - ((state.rulesAt ?: 0L) as long) > RULES_EVERY_MS) readSchedules()
     if (now() - ((state.signalAt ?: 0L) as long) > SIGNAL_EVERY_MS) soap("basicevent", "GetSignalStrength")
 }
 
@@ -249,7 +269,7 @@ def fanOn()         { notSupported("fan-only mode") }
 def fanCirculate()  { notSupported("fan circulation") }
 def setThermostatFanMode(mode) { if (mode?.toString() != "auto") notSupported("fan mode '${mode}'") }
 def setCoolingSetpoint(temp)   { notSupported("a cooling setpoint") }
-def setSchedule(schedule)      { notSupported("schedules (use Rule Machine or Thermostat Scheduler)") }
+def setSchedule(schedule)      { notSupported("thermostat schedules (use Rule Machine or Thermostat Scheduler; or see Set Stored Schedule)") }
 
 def setHeaterMode(mode) {
     String m = mode?.toString()
@@ -370,6 +390,153 @@ private void notSupported(String what) {
     log.warn "${device.displayName}: this heater doesn't do ${what}"
 }
 
+// ── Schedules stored in the heater ────────────────────────────────────────
+//
+// These run in the heater, on its own clock, whether or not the hub is there.
+
+private void readSchedules(Map extra = [:]) { soap("rules", "GetRules", "<ruleList>all</ruleList>", extra) }
+
+def setStoredSchedule(start, end, mode, setpoint, days = null, name = null) {
+    Integer from = secondsOfDay(start), to = secondsOfDay(end)
+    List on = daysFrom(days)
+    String m = HEAT_MODES.find { it.equalsIgnoreCase(mode?.toString()?.trim()) }
+    String label = (name?.toString() ?: "").replaceAll(/[^A-Za-z0-9 _-]/, "").trim().take(30) ?: "Heat"
+    String problem = from == null ? "start time '${start}' isn't a time like 21:30 or 9:30 PM" :
+        to == null ? "end time '${end}' isn't a time like 7:00 or 7:00 AM" :
+        from == to ? "the start and end times are the same" :
+        !on ? "days '${days}' aren't days like mon,tue,fri, weekdays or weekends" :
+        !m ? "mode '${mode}' isn't high, low or ecoSmart" :
+        !number(setpoint) ? "setpoint '${setpoint}' isn't a number" :
+        label.equalsIgnoreCase("all") ? "a schedule can't be named all" :
+        state.rules == null ? "the heater's stored schedules haven't been read yet; try again once the heater is online" : null
+    if (problem) {
+        log.warn "${device.displayName}: stored schedule not set: ${problem}"
+        if (state.rules == null) readSchedules()
+        return
+    }
+    int want = toF(number(setpoint)).setScale(0, BigDecimal.ROUND_HALF_UP) as int
+    int setF = Math.max(HEAT_MIN_F, Math.min(maxSetF(), want))
+    if (setF != want) log.warn "${device.displayName}: stored schedule setpoint ${fmt(want)} changed to ${fmt(setF)}, to stay within what the heater and your room limit allow"
+    List known = state.rules as List
+    String id = known.find { it.name.equalsIgnoreCase(label) }?.id
+    for (int i = 1; !id; i++) if (!known.any { it.id == "hubitat${i}".toString() }) id = "hubitat${i}".toString()
+    Closure action = { String wireMode, int f -> "<![CDATA[attribute.Mode='${wireMode}' attribute.SetTemperature=${toDevice(f)} ]]>" }
+    String rule = "<rule><id>${id}</id><name>${label}</name><template>do</template><min_version>1</min_version><max_version>2</max_version>" +
+        "<enabled>true</enabled><parameters><when-days>${on.join(',')}</when-days><when-time>${from}</when-time>" +
+        "<when-duration>${(to - from + 86400) % 86400}</when-duration>" +
+        "<action-start>${action(m.capitalize(), setF)}</action-start><action-done>${action('FrostProtect', FROST_F)}</action-done></parameters></rule>"
+    int secs = (to - from + 86400) % 86400
+    String clash = known.find { it.id != id && it.enabled && it.from != null && it.secs != null && tooClose(on, from, secs, it.days as List, it.from as int, it.secs as int) }?.name
+    if (clash) {
+        log.warn "${device.displayName}: stored schedules '${label}' and '${clash}' overlap or have no gap between them. When one ends the heater goes to " +
+                 "Frost Protect, so the other may not heat. Leave a few minutes between them."
+    }
+    sendRules(rule, "saved", [id], label)
+}
+
+def deleteStoredSchedule(name) {
+    String label = name?.toString()?.trim()
+    if (!label) { log.warn "${device.displayName}: which stored schedule? Give its name, or all"; return }
+    if (state.rules == null) {
+        log.warn "${device.displayName}: the heater's stored schedules haven't been read yet; try again once the heater is online"
+        readSchedules()
+        return
+    }
+    List ids = (state.rules as List).findAll { label.equalsIgnoreCase("all") || it.name.equalsIgnoreCase(label) }*.id
+    if (!ids) { log.warn "${device.displayName}: no schedule named '${label}' is stored in the heater (${device.currentValue('storedSchedules')})"; return }
+    sendRules(ids.collect { "<rule><id>${it}</id></rule>" }.join(""), "deleted", ids, label)
+}
+
+private void sendRules(String rules, String what, List ids, String label) {
+    soap("rules", "SetRules", "<ruleList>${xmlEscape("<rules xmlns=\"${RULES_NS}\">${rules}</rules>")}</ruleList>", [change: [what: what, ids: ids, label: label]])
+}
+
+// The heater can say a change worked when it didn't, so what it now holds is what counts
+private void applySchedules(String text, Map change) {
+    String t = unescape(text)
+    if (!t.contains("<rules") && !t.contains("RuleList is Empty")) { logDebug "unexpected GetRules answer"; return }
+    List found = (t =~ /(?s)<rule>(.*?)<\/rule>/).collect { all, body -> scheduleFrom(body) }
+    boolean firstLook = state.rules == null
+    List before = (state.rules ?: []) as List
+    state.rules = found.collect { it.findAll { k, v -> k != "text" } }
+    state.rulesAt = now()
+    String shown = found ? found*.text.join("; ") : "none"
+    sendIfChanged("storedSchedules", shown.size() > 1000 ? shown.take(999) + "…" : shown, "schedules stored in the heater: ${shown}")
+    if (change) {
+        boolean there = found.any { it.id in change.ids }
+        if (there != (change.what == "saved")) log.warn "${device.displayName}: the stored schedule '${change.label}' was NOT ${change.what}. The heater now holds: ${shown}"
+        else if (there) log.warn "${device.displayName}: stored in the heater: ${shown}. It runs even without Hubitat, until you use Delete Stored Schedule."
+        else logInfo "stored schedule '${change.label}' deleted from the heater"
+    } else if (found.any { f -> f.enabled && !before.any { it.id == f.id } }) {
+        log.warn "${device.displayName}: the heater has its own stored schedule: ${shown}. It runs even without Hubitat" +
+                 "${firstLook ? ' (probably left over from the Wemo app)' : ''}. To remove it, use Delete Stored Schedule."
+    }
+}
+
+private Map scheduleFrom(String body) {
+    String name = tag(body, "name") ?: tag(body, "id")
+    boolean enabled = tag(body, "enabled") != "false"
+    Integer from = tag(body, "when-time")?.isInteger() ? tag(body, "when-time") as int : null
+    Integer secs = tag(body, "when-duration")?.isInteger() ? tag(body, "when-duration") as int : null
+    List on = (tag(body, "when-days") ?: "").tokenize(", ")
+    def act = body =~ /(?s)<action-start>.*?Mode='(\w+)'(?:.*?SetTemperature=([\d.]+))?.*?<\/action-start>/
+    String does = act.find() ? act.group(1) + (act.group(2) ? " ${fmtDevice(act.group(2) as BigDecimal)}" : "") : "unknown action"
+    String when = from == null ? "unknown time" : clockTime(from) + (secs != null ? "–${clockTime((from + secs) % 86400)}" : "")
+    [id: tag(body, "id"), name: name, enabled: enabled, days: on, from: from, secs: secs,
+     text: "${name}: ${daysText(on)} ${when}, ${does}${enabled ? '' : ' (disabled)'}".toString()]
+}
+
+// Whether two weekly schedules overlap, or one starts within two minutes of the other's end.
+// (On a real heater, one that started in the minute another ended never heated.)
+private static boolean tooClose(List days1, int from1, int secs1, List days2, int from2, int secs2) {
+    int week = 7 * 86400
+    days1.any { a -> days2.any { b ->
+        int x = DAYS.indexOf(a) * 86400 + from1, y = DAYS.indexOf(b) * 86400 + from2
+        [-week, 0, week].any { x < y + it + secs2 + 120 && y + it < x + secs1 + 120 }
+    } }
+}
+
+private static String daysText(List on) {
+    if (on.containsAll(DAYS)) return "every day"
+    if (on.size() == 5 && on.containsAll(DAYS[0..4])) return "weekdays"
+    if (on.size() == 2 && on.containsAll(DAYS[5..6])) return "weekends"
+    on.collect { it.take(3).capitalize() }.join(" ")
+}
+
+// Days in week order from "mon, Tuesday", "weekdays", "weekends", "every day" or blank; null if any part isn't a day
+private static List daysFrom(def days) {
+    String t = days?.toString()?.trim()?.toLowerCase()
+    if (!t || t in ["every day", "everyday", "daily", "all"]) return DAYS
+    Set on = [] as Set
+    for (String part in t.tokenize(", ")) {
+        if (part in ["weekdays", "weekday"]) on.addAll(DAYS[0..4])
+        else if (part in ["weekends", "weekend"]) on.addAll(DAYS[5..6])
+        else {
+            String day = part.size() >= 3 ? DAYS.find { it.startsWith(part) || part in [it.take(4), it.take(5)] } : null
+            if (!day) return null
+            on << day
+        }
+    }
+    DAYS.findAll { it in on }
+}
+
+// Seconds after midnight from "21:30", "9:30 PM" or "9 pm"; null if it isn't a time
+private static Integer secondsOfDay(def time) {
+    def m = (time?.toString() ?: "") =~ /(?i)^\s*(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?(?:m\.?)?\s*$/
+    if (!m.find()) return null
+    int h = m.group(1) as int, min = (m.group(2) ?: "0") as int
+    String half = m.group(3)?.toLowerCase()
+    if (!half && m.group(2) == null) return null   // "9" alone could be morning or evening
+    if (min > 59 || (half ? !(h in 1..12) : h > 23)) return null
+    if (half) h = h % 12 + (half == "p" ? 12 : 0)
+    h * 3600 + min * 60
+}
+
+private static String clockTime(int secs) {
+    int h = secs.intdiv(3600), min = secs.intdiv(60) % 60
+    "${h % 12 ?: 12}:${min < 10 ? '0' : ''}${min} ${h < 12 ? 'AM' : 'PM'}"
+}
+
 // ── Talking to the heater ─────────────────────────────────────────────────
 
 private String ip() { settings.ipAddress?.toString()?.trim() ?: null }
@@ -387,7 +554,7 @@ private void sendNext() {
     if (!q) { runIn(2, "poll"); return }
     Map step = q[0]
     // Setpoints are kept in °F; a heater set to °C wants °C
-    Map wire = step.collectEntries { k, v -> [k, k == "SetTemperature" && deviceUnit() == "C" ? (((v as BigDecimal) - 32) * 5 / 9).setScale(0, BigDecimal.ROUND_HALF_UP) : v] }
+    Map wire = step.collectEntries { k, v -> [k, k == "SetTemperature" ? toDevice(v as BigDecimal) : v] }
     String list = wire.collect { k, v -> "<attribute><name>${k}</name><value>${v}</value></attribute>" }.join("")
     soap("deviceevent", "SetAttributes", "<attributeList>${xmlEscape(list)}</attributeList>", [step: step])
 }
@@ -445,6 +612,12 @@ def soapResponse(resp, Map data) {
             if (s?.isInteger()) sendIfChanged("signalStrength", s as int, null, "%")
             state.signalAt = now()
             break
+        case "GetRules":
+            applySchedules(text, data.change as Map)
+            break
+        case "SetRules":
+            readSchedules([change: data.change])
+            break
         case "GetInformation":
             applyInformation(unescape(text))
             break
@@ -456,6 +629,8 @@ private void refused(Map data, int status) {
     if (data.action == "SetAttributes") {
         log.warn "${device.displayName}: the heater refused ${data.step} (HTTP ${status})"
         state.queue = []
+    } else if (data.change) {
+        log.warn "${device.displayName}: the heater turned down the change to stored schedule '${data.change.label}' (HTTP ${status})"
     } else {
         logDebug "${data.action} refused: HTTP ${status}"
     }
@@ -468,7 +643,7 @@ private void failed(Map data, String why) {
         logDebug "${data.action} got no answer (${why}); trying once more"
         pauseExecution(STEP_GAP_MS)
         soap(data.service as String, data.action as String, (data.args ?: "") as String,
-             (data.step ? [step: data.step] : [:]) + [retried: true])
+             (data.step ? [step: data.step] : [:]) + (data.change ? [change: data.change] : [:]) + [retried: true])
         return
     }
     int n = ((state.failures ?: 0) as int) + 1
@@ -481,6 +656,11 @@ private void failed(Map data, String why) {
         state.missed = missed
         state.queue = []
         log.warn "${device.displayName}: the heater didn't answer (${why}). It will get ${missed} when it's back."
+    } else if (data.change) {
+        // Not kept for later: a schedule that starts heating on its own shouldn't appear by surprise
+        log.warn "${device.displayName}: the heater didn't answer (${why}), so stored schedule '${data.change.label}' may not have been ${data.change.what}. " +
+                 "Check storedSchedules once it's back, and try again."
+        state.remove("rulesAt")
     } else {
         logDebug "${data.action} failed: ${why}"
     }
@@ -960,6 +1140,9 @@ private String scaleUnit() { "°${hubScale()}" }
 private String deviceUnit() { state.unit ?: "F" }
 
 private BigDecimal deviceToF(BigDecimal v) { deviceUnit() == "C" ? v * 9 / 5 + 32 : v }
+
+// A °F setpoint in the heater's own unit, whole degrees
+private def toDevice(def f) { deviceUnit() == "C" ? (((f as BigDecimal) - 32) * 5 / 9).setScale(0, BigDecimal.ROUND_HALF_UP) : f }
 
 // A hub-scale value (what a user or app sends) in °F
 private BigDecimal toF(BigDecimal v) { hubScale() == "C" ? v * 9 / 5 + 32 : v }

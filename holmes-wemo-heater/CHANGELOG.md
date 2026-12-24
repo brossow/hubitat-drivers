@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-24
+
+- **Schedules stored in the heater.** A schedule made in the Wemo app is kept in the heater, which goes on running it with the app gone and without Hubitat. The new `storedSchedules` attribute shows any the heater holds, and the log warns when it finds one.
+- **Delete Stored Schedule** removes one by name, or all of them.
+- **Set Stored Schedule** makes or changes one: start, end, mode, setpoint and days. It always ends in Frost Protect, never a real off, and the setpoint stays under your room limit.
+- After each change the driver reads the schedules back, and says so if the heater didn't do what it was asked.
+
 ## [0.1.1] - 2026-12-23
 
 - **Live updates come back after the heater forgets the hub.** The heater drops the hub's subscription when it restarts, or when the hub is away for more than half an hour. The driver didn't recognize the heater's refusal, so it kept renewing a dead subscription, and changes made at the heater showed up only at the regular check. It now subscribes again.

@@ -28,7 +28,7 @@ Each driver is self-contained — no parent app required.
 | Water heater: gas, tankless and electric-only units | Not yet tested — reports welcome |
 | New in 1.0, thermostat: live updates (commands over the live connection, reconnects), alert count, schedule status, Resume Schedule, the check that a setting took, dehumidifier / screen lock / beep readings | Verified on a thermostat |
 | New in 1.0, water heater: live updates, and Resume Schedule ending a vacation started from Hubitat | Verified by a community user on a Gen 5 heat pump unit |
-| New in 1.0, water heater: demand response, gas energy in kBTU | Not yet tested on hardware — the 1.0 beta is for exactly this |
+| New in 1.0, water heater: demand response, gas energy in kBTU | Not yet tested on hardware — reports welcome |
 
 ---
 
@@ -42,8 +42,6 @@ Two things to know before you start, because both surprise people:
 ### 1. Install the driver code
 
 **Via HPM:** search for **Rheem EcoNet** in Hubitat Package Manager and install it. That's this step done — skip to step 2.
-
-**Trying the 1.0 beta (December 2026):** in HPM, go to **Settings**, turn on **install pre-release versions** and pick Rheem EcoNet, then run **Update**. You'll get the latest 1.0 beta (0.9.2 as of December 12). When 1.0 comes out, HPM offers it to you like any other update.
 
 **Manually:**
 
@@ -293,10 +291,11 @@ Rheem accepting a command only means it reached Rheem's cloud. Most units then a
 
 ## Notes
 
+- **Stable names**: since 1.0, attribute, command and preference names stay as they are, so rules and dashboards built on them keep working. Renaming or removing one would mean a 2.0. New ones may still be added.
 - **Cloud-dependent**: All communication goes through Rheem's ClearBlade cloud API. Local control is not possible.
 - **Commands**: Sent over MQTT (TLS, port 1884 on `rheem.rheemconnect.com`), the way the Rheem mobile app and Home Assistant send them. With [live updates](#live-updates-experimental) on, commands use that connection. Otherwise the driver opens one on the first command and closes it after a minute without one. Versions before 0.5.1 sent commands through ClearBlade's REST messaging endpoint instead; since late November 2026 Rheem refuses that with **403 Forbidden**, so if commands fail with that error, update to 0.5.1 or later. The REST endpoint is still tried if the MQTT connection can't be made.
 - **Setpoints are whole °F**: EcoNet takes setpoints in whole degrees Fahrenheit, so the driver rounds what it's given toward the change you asked for. A dashboard thermostat tile steps by 0.5° by default; each press still moves the setpoint a whole degree, so the tile shows 0.5 and then jumps to the next whole degree. To make the buttons match the heater and the Rheem app, set the increment to 1 at the bottom of the tile's settings. If the hub's **Temp Scale** (Settings → Hub Details) and the driver's **Temperature unit** differ, the device page's Commands tab shows the wrong unit and step when **Show common commands first** is on (°C and 0.5 on a Celsius hub, °F and 1 on Fahrenheit). Hubitat takes those from the hub, not the driver, so keep the two the same. The value itself is still read in the driver's unit.
-- **Command values**: commands accept values the way Rule Machine, webCoRE, dashboards and Maker API send them. Mode and fan names ignore capitalisation and extra spaces (`Heat Pump` works as well as `heat pump`), numbers can arrive as text, and a value added to a command that takes none, such as `resumeSchedule` in a Rule Machine custom action, is ignored. `setAwayMode` takes `away` or `home` (`true` / `false` also work). A value the driver can't use, such as a setpoint that isn't a number or an unknown mode, is refused with an error in the log naming it; nothing is sent to the unit. Before 0.9.2, any away value other than exactly `away` set the unit home, and any fan mode other than exactly `auto` turned the fan on.
+- **Command values**: commands accept values the way Rule Machine, webCoRE, dashboards and Maker API send them. Mode and fan names ignore capitalisation and extra spaces (`Heat Pump` works as well as `heat pump`), numbers can arrive as text, and a value added to a command that takes none, such as `resumeSchedule` in a Rule Machine custom action, is ignored. `setAwayMode` takes `away` or `home` (`true` / `false` also work). A value the driver can't use, such as a setpoint that isn't a number or an unknown mode, is refused with an error in the log naming it; nothing is sent to the unit. Before 1.0, any away value other than exactly `away` set the unit home, and any fan mode other than exactly `auto` turned the fan on.
 - **Brief outages are normal**: EcoNet occasionally times out, and a hub's DNS can blip. The driver keeps the last readings and tries again at the next poll. A run of failed polls logs one warning when it starts and one line when it's reaching EcoNet again; it's logged as an error only if it lasts half an hour.
 - **Multiple devices**: One Hubitat device controls one physical unit — see [If you have more than one thermostat or water heater](#if-you-have-more-than-one-thermostat-or-water-heater) above.
 

@@ -20,7 +20,7 @@ Each driver is self-contained — no parent app required.
 | Thermostat: zoned systems | Not yet tested — reports welcome |
 | Water heater: heat pump Gen 4 and Gen 5 (modes, setpoint, on/off) | Verified by community users |
 | Commands over MQTT (new in 0.5.1) | Verified on a thermostat, and on a Gen 5 heat pump water heater by a community user |
-| Water heater: away mode | Rheem accepts the command, but on a Gen 4 heat pump unit the app didn't show the heater as away. Under investigation |
+| Away mode (reworked in 1.0) | Verified on a thermostat. Not yet confirmed on a water heater — reports welcome |
 | Water heater: hot water level | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
 | Water heater: Product Health (new in 0.5.0) | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
 | Water heater: energy use (new in 0.5.0) | Verified against the app on a Gen 5 heat pump unit; also reported by a Gen 4 |
@@ -134,7 +134,7 @@ Earlier versions selected a unit with a **Thermostat index** preference. That se
 - Enforces device deadband in auto mode (sends both setpoints in one command)
 - Reports operating state (`cooling` / `heating` / `fan only` / `idle`) from the unit's own running status, so it's correct in auto mode too
 - `fanOnly()` command, so dashboards and Rule Machine can reach fan-only mode (the standard `Thermostat` mode list has no entry for it)
-- Away mode (`awayMode` attribute + `setAwayMode()` command)
+- [Away mode](#away-mode) (`awayMode` attribute + `setAwayMode()` command)
 - Dehumidifier setpoint, on units with a dehumidifier (`setDehumidifierSetpoint()`)
 - Alert count and schedule status, as the Rheem app shows them
 - Optional [live updates](#live-updates-experimental): changes show up as they happen instead of at the next poll
@@ -166,7 +166,7 @@ Besides the standard `Thermostat` attributes:
 | `thermostatFanMode` | `auto` / `circulate` | Any running fan setting reads as `circulate`, including after `fanOn()`, because that is all the unit reports back |
 | `fanSpeed` | `auto` / `low` / `medium` / `high` / `max` | The unit's own fan speed |
 | `humidity` | % | Indoor relative humidity. A plain attribute rather than the humidity capability, which would make Hubitat file the device as a multisensor |
-| `awayMode` | `away` / `home` | Away mode state |
+| `awayMode` | `away` / `home` | See [Away mode](#away-mode) |
 | `online` | `true` / `false` | Whether EcoNet can reach the unit |
 | `runningState` | text | The unit's raw running status, for troubleshooting. Its wording comes from Rheem's firmware and may change — build rules on `thermostatOperatingState` instead |
 | `dehumidifier` | `enabled` / `disabled` | Only on units with a dehumidifier |
@@ -233,7 +233,7 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `thermostatMode` | `heat` / `auto` / `emergency heat` / `off` | RM-compatible mode derived from water heater mode. There is no cooling mode: `cool()` logs a warning and does nothing |
 | `supportedThermostatModes` | JSON array | RM thermostat modes available on this device |
 | `hotWaterLevel` | 0 / 33 / 66 / 100 | Tank hot water availability |
-| `awayMode` | `away` / `home` | Away mode state |
+| `awayMode` | `away` / `home` | See [Away mode](#away-mode) |
 | `online` | `true` / `false` | Device connectivity |
 | `energyToday` | kWh, or kBTU on gas heaters | Energy used today so far, in the unit the app shows. Starts again at midnight |
 | `energy` | kWh | Today's energy as the standard `EnergyMeter` attribute, which energy apps and integrations look for. Always kWh, so on a gas heater it's `energyToday` converted |
@@ -285,9 +285,17 @@ Normally the driver checks EcoNet on the poll interval, so a change made at the 
 
 It's marked experimental because it depends on Hubitat's MQTT client and Rheem's broker behaving over long periods, which hasn't been tested widely yet.
 
+## Away mode
+
+In EcoNet, home and away belong to the **location**, not to one unit: it's the "I'm Home" / "I'm Away" switch in the Rheem app. `setAwayMode()` changes that same switch, so setting it on one Hubitat device affects the EcoNet equipment at that location, and the other devices' `awayMode` follows. You only need to send it to one of them.
+
+On a thermostat, going away also moves the setpoints to the away temperatures set in the Rheem app, and coming home puts it back on its schedule.
+
+Before 1.0, `setAwayMode()` showed `away` for a few seconds and then went back to `home`, because the driver sent the change to the unit and Rheem ignored it.
+
 ## When a setting doesn't take
 
-Rheem accepting a command only means it reached Rheem's cloud. Most units then apply it within seconds, but some ignore some settings. For example, a Gen 4 heat pump water heater accepted away mode and never changed. The device shows your change straight away; if the unit still reports the old setting about a minute later, the driver puts the device back to what the unit actually reports and logs one warning naming the setting.
+Rheem accepting a command only means it reached Rheem's cloud. Most units then apply it within seconds, but some ignore some settings. The device shows your change straight away; if the unit still reports the old setting about a minute later, the driver puts the device back to what the unit actually reports and logs one warning naming the setting.
 
 ## Notes
 

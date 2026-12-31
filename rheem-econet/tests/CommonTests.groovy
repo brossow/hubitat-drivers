@@ -90,7 +90,7 @@ class CommonTests {
             ctx.d.exec("setAwayMode", "away")
             ctx.d.advance(5_000)
             ctx.d.fire("fetchEquipment")
-            ctx.api.apply([device_name: ctx.unit.device_name, "@AWAY": true])   // arrives late
+            ctx.api.apply([location_id: "LOCATION-PLACEHOLDER-0001", "@AWAY": true])   // arrives late
             ctx.d.advance(60_000)
             ctx.d.fire("fetchEquipment")
             assert ctx.d.log.at("warn").isEmpty(), k.file

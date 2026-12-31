@@ -89,8 +89,17 @@ class FakeEcoNet {
         }
     }
 
-    // Write a command's fields into the unit it names, as the cloud reports them back
+    // Write a command's fields into the unit it names, as the cloud reports them back.
+    // Away mode is the exception: it is set on a location and reaches every unit there.
+    // Sent to a unit it is accepted and ignored (seen on a thermostat, 2026-12-31).
     void apply(Map payload) {
+        if (payload.location_id) {
+            locations.findAll { it.location_id == payload.location_id }.each { loc ->
+                loc.equiptments.each { it["@AWAY"] = payload["@AWAY"] }
+            }
+            return
+        }
+        payload = payload.findAll { k, v -> k != "@AWAY" }
         def units = locations.collectMany { loc -> loc.equiptments.collectMany { e -> [e] + (e.zoning_devices ?: []) } }
         def unit = units.find { it.device_name == payload.device_name }
         if (!unit) return
@@ -111,6 +120,7 @@ class FakeEcoNet {
         p?.remove("transactionId")
         p?.remove("device_name")
         p?.remove("serial_number")
+        p?.remove("location_id")
         return p
     }
 }

@@ -637,7 +637,7 @@ def setAwayMode(mode) {
     Boolean away = awayArg(mode)
     if (away == null) return
     warnIfOnVacation("away mode")
-    if (publishCommand(["@AWAY": away])) sendEvent(name: "awayMode", value: away ? "away" : "home")
+    if (publishAway(away)) sendEvent(name: "awayMode", value: away ? "away" : "home")
 }
 
 // Vacation starts an Away event, and while it runs the heater ignores mode, on/off and
@@ -1094,6 +1094,7 @@ void readLocations(def locations) {
 void parseLocations(List locations) {
     def units       = []
     def places      = []   // parallel to units: location name for each, may be null
+    def locationIds = []   // parallel to units: away mode is set on the location, not the unit
     def unavailable = []   // units the API flags with an error
     locations.each { loc ->
         def place = loc?.name ?: loc?.location_name
@@ -1107,6 +1108,7 @@ void parseLocations(List locations) {
                 mine.each { unit ->
                     units  << unit
                     places << place
+                    locationIds << loc?.location_id
                 }
             }
         }
@@ -1134,6 +1136,7 @@ void parseLocations(List locations) {
         // identity too, so queued commands can't still reach the previous unit.
         state.remove("deviceId")
         state.remove("serialNumber")
+        state.remove("locationId")
         return
     }
 
@@ -1155,6 +1158,7 @@ void parseLocations(List locations) {
 
     state.deviceId     = equip.device_name
     state.serialNumber = equip.serial_number
+    state.locationId   = locationIds[idx]
     checkLiveMissedChange(LIVE_RECORDS[device.id.toString()] as Map, equip)
     LIVE_RECORDS[device.id.toString()] = copyRecord(equip)
     // Live updates connect once a unit is selected, since updates are matched to it.
@@ -1203,7 +1207,7 @@ void applyCommonAttributes(Map equip) {
 void logFields(Map equip) {
     def fields = equip.keySet().findAll { it.toString().startsWith("@") }.sort()
     logDebug "Fields reported: ${fields}"
-    def ids = [equip.serial_number, equip.device_name, state.accountId].findAll { it }*.toString()
+    def ids = [equip.serial_number, equip.device_name, state.accountId, state.locationId].findAll { it }*.toString()
     fields.findAll { it != "@NAME" }.each { k ->
         def text = JsonOutput.toJson(equip[k])
         ids.each { id -> text = text.replace(id, maskId(id)) }
@@ -1446,7 +1450,7 @@ Map copyRecord(Map equip) {
 /** Mask the account and unit identifiers anywhere in a piece of text, for the log. */
 String scrub(String text) {
     def out = text ?: ""
-    [state.serialNumber, state.deviceId, state.accountId].findAll { it }*.toString().each { id ->
+    [state.serialNumber, state.deviceId, state.accountId, state.locationId].findAll { it }*.toString().each { id ->
         out = out.replace(id, maskId(id))
     }
     return out
@@ -1456,8 +1460,7 @@ String scrub(String text) {
 // Did the command take effect?
 //
 // Rheem accepting a command only means it reached the cloud. Some units ignore
-// some settings: a Gen 4 heat pump water heater accepted away mode and never
-// changed. The driver shows a command's result straight away, so without this
+// some settings, or are sent something they don't act on. The driver shows a command's result straight away, so without this
 // the tile would quietly flip back on the next poll. Each command's fields are
 // remembered, and the polls after it compare them with what the unit reports.
 // ---------------------------------------------------------------------------
@@ -1688,7 +1691,9 @@ int adoptSelection(List found) {
 // ---------------------------------------------------------------------------
 // Returns true only when the command was accepted, so callers update attributes only
 // for commands that actually went out.
-boolean publishCommand(Map fields, boolean isRetry = false) {
+//
+// target names what the command is for: this device's unit, unless another is given.
+boolean publishCommand(Map fields, boolean isRetry = false, Map target = null) {
     if (!state.userToken) {
         log.error "${LOG_TAG}: not logged in — command not sent: ${fields}"
         return false
@@ -1700,11 +1705,8 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
 
     // Millisecond resolution, so commands sent within the same second get distinct IDs
     def stamp = new Date().format("yyyy-MM-dd'T'HH:mm:ss.SSS")
-    def mqttPayload = [
-        transactionId : "HUBITAT_${stamp}",
-        device_name   : state.deviceId,
-        serial_number : state.serialNumber,
-    ] + fields
+    def mqttPayload = [transactionId: "HUBITAT_${stamp}"] +
+        (target ?: [device_name: state.deviceId, serial_number: state.serialNumber]) + fields
     String topic   = "user/${state.accountId}/device/desired"
     String payload = JsonOutput.toJson(mqttPayload)
 
@@ -1739,7 +1741,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
     if (expired) {
         handleUnauthorized("command")
         // login() is synchronous, so if it worked a new token is already in place: send once more
-        if (!isRetry && state.userToken) return publishCommand(fields, true)
+        if (!isRetry && state.userToken) return publishCommand(fields, true, target)
         log.error "${LOG_TAG}: command not sent: ${fields}"
         return false
     }
@@ -1912,6 +1914,14 @@ BigDecimal numberArg(def value, String what) {
     if (s && s.isNumber()) return s as BigDecimal
     log.error "${LOG_TAG}: ${what} needs a number, but got '${value}'"
     return null
+}
+
+// Away mode belongs to the location in EcoNet ("I'm Home" / "I'm Away"), and Rheem then
+// passes it on to the equipment there. The app sends @AWAY with the location's id and no
+// unit (captured from the Android app, 2026-12-31). Until 1.0 the driver sent it with the
+// unit's id, as pyeconet does: Rheem accepted that, and nothing changed.
+boolean publishAway(boolean away) {
+    return publishCommand(["@AWAY": away], false, state.locationId ? [location_id: state.locationId] : null)
 }
 
 /** true for away, false for home, or null after logging that the value means neither. */

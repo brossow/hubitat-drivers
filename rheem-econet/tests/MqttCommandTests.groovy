@@ -25,8 +25,6 @@ class MqttCommandTests {
             assert ctx.api.published.size() == 1
             assert ctx.api.published[0].via == "mqtt"
             assert ctx.api.published[0].topic == "user/ACCOUNT-PLACEHOLDER-0001/device/desired"
-            assert ctx.api.published[0].payload.device_name
-            assert ctx.api.published[0].payload.serial_number
             assert ctx.api.lastCommand() == ["@AWAY": true]
             assert ctx.api.restPublished.isEmpty()
             assert !ctx.d.requests.any { it.uri.toString().contains("/publish") }

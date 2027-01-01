@@ -19,13 +19,16 @@ Each driver is self-contained — no parent app required.
 | Thermostat: several thermostats on one account | Verified by a community user |
 | Thermostat: zoned systems | Not yet tested — reports welcome |
 | Water heater: heat pump Gen 4 and Gen 5 (modes, setpoint, on/off) | Verified by community users |
-| Commands over MQTT (new in 0.5.1) | Verified on a thermostat; water heater commands use the same code but haven't been tried on one yet |
-| Water heater: away mode | Rheem accepts the command, but on a Gen 4 heat pump unit the app didn't show the heater as away. Under investigation |
+| Commands over MQTT (new in 0.5.1) | Verified on a thermostat, and on a Gen 5 heat pump water heater by a community user |
+| Away mode (reworked in 1.0) | Verified on a thermostat. Not yet confirmed on a water heater — reports welcome |
 | Water heater: hot water level | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
 | Water heater: Product Health (new in 0.5.0) | Verified on a Gen 5 heat pump unit (the Gen 4 doesn't report it) |
 | Water heater: energy use (new in 0.5.0) | Verified against the app on a Gen 5 heat pump unit; also reported by a Gen 4 |
 | Water heater: water use (new in 0.5.0) | Not yet confirmed — the Gen 5 heat pump unit doesn't report it |
 | Water heater: gas, tankless and electric-only units | Not yet tested — reports welcome |
+| New in 1.0, thermostat: live updates (commands over the live connection, reconnects), alert count, schedule status, Resume Schedule, the check that a setting took, dehumidifier / screen lock / beep readings | Verified on a thermostat |
+| New in 1.0, water heater: live updates, and Resume Schedule ending a vacation started from Hubitat | Verified by a community user on a Gen 5 heat pump unit |
+| New in 1.0, water heater: demand response, gas energy in kBTU | Not yet tested on hardware — reports welcome |
 
 ---
 
@@ -131,7 +134,10 @@ Earlier versions selected a unit with a **Thermostat index** preference. That se
 - Enforces device deadband in auto mode (sends both setpoints in one command)
 - Reports operating state (`cooling` / `heating` / `fan only` / `idle`) from the unit's own running status, so it's correct in auto mode too
 - `fanOnly()` command, so dashboards and Rule Machine can reach fan-only mode (the standard `Thermostat` mode list has no entry for it)
-- Away mode (`awayMode` attribute + `setAwayMode()` command)
+- [Away mode](#away-mode) (`awayMode` attribute + `setAwayMode()` command)
+- Dehumidifier setpoint, on units with a dehumidifier (`setDehumidifierSetpoint()`)
+- Alert count and schedule status, as the Rheem app shows them
+- Optional [live updates](#live-updates-experimental): changes show up as they happen instead of at the next poll
 - Configurable poll interval; automatic token re-auth on expiry
 - Failed logins back off (2 minutes, doubling up to an hour) rather than retrying on every poll; rejected credentials wait the full hour. `refresh()` respects the wait too, so a rule that refreshes on a timer can't keep retrying a wrong password — Save Preferences to retry immediately
 - Supports multiple thermostats on one account, selected by serial number
@@ -160,9 +166,19 @@ Besides the standard `Thermostat` attributes:
 | `thermostatFanMode` | `auto` / `circulate` | Any running fan setting reads as `circulate`, including after `fanOn()`, because that is all the unit reports back |
 | `fanSpeed` | `auto` / `low` / `medium` / `high` / `max` | The unit's own fan speed |
 | `humidity` | % | Indoor relative humidity. A plain attribute rather than the humidity capability, which would make Hubitat file the device as a multisensor |
-| `awayMode` | `away` / `home` | Away mode state |
+| `awayMode` | `away` / `home` | See [Away mode](#away-mode) |
 | `online` | `true` / `false` | Whether EcoNet can reach the unit |
 | `runningState` | text | The unit's raw running status, for troubleshooting. Its wording comes from Rheem's firmware and may change — build rules on `thermostatOperatingState` instead |
+| `dehumidifier` | `enabled` / `disabled` | Only on units with a dehumidifier |
+| `dehumidifierSetpoint` | % | Target humidity for the dehumidifier. Only on units with one |
+| `screenLock` | `locked` / `unlocked` | Whether the thermostat's own screen is locked. Only on units that report it |
+| `beep` | `enabled` / `disabled` | The thermostat's key-press beep. Only on units that report it |
+| `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
+| `scheduleStatus` | text | The unit's own schedule, e.g. `Following Schedule` or `Schedule overridden until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule. Only on units that report it |
+| `wifiSignal` | dBm | The unit's Wi-Fi signal. Only with live updates on, because Rheem sends it no other way |
+| `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
+
+`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override and puts the unit back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection.
 
 In auto mode the thermostat itself decides when to start heating or cooling, and it can wait for a bigger gap from the setpoint than it does in heat or cool mode.
 
@@ -175,6 +191,7 @@ In auto mode the thermostat itself decides when to start heating or cooling, and
 | Thermostat Serial Number | Which thermostat this device controls. Filled in automatically on first connect; set it yourself to choose a different one, copying from the `thermostat0` / `thermostat1` / … state variables on the Commands tab. |
 | Poll Interval | How often to refresh state from the cloud (default: 5 minutes) |
 | Temperature Unit | °F or °C for reported temperatures and setpoints. A new device starts with your hub's own scale. The API always works in Fahrenheit; the driver converts both ways. |
+| Live Updates | Off by default. See [Live updates](#live-updates-experimental) |
 | Enable Debug Logging | Logs detailed info to the Hubitat log (auto-disables after 30 minutes) |
 
 ---
@@ -185,6 +202,8 @@ In auto mode the thermostat itself decides when to start heating or cooling, and
 - Reads setpoint, operating mode, running state, and hot water tank level
 - Reads Product Health, as the Rheem app shows it: leak sensor, shut-off valve, tank (element) health and compressor health — on units that have them
 - Reports energy and water use from the Rheem app's Usage Report: today so far, and the last 24 hours like the app's 24 Hrs. view. Today's energy is also reported as the standard `EnergyMeter` attribute, `energy`
+- Shows when your utility is adjusting the heater (demand response), plus the alert count and schedule status the app shows
+- Optional [live updates](#live-updates-experimental): changes show up as they happen instead of at the next poll
 - Sets temperature, mode, and away mode
 - `Switch` capability maps to water heater on/off (restores last active mode when turned on). Vacation mode counts as off
 - `ThermostatMode` capability exposes `heat` / `auto` / `emergency heat` / `off` for Rule Machine compatibility
@@ -200,6 +219,8 @@ In auto mode the thermostat itself decides when to start heating or cooling, and
 
 Not all modes are available on every device — the `supportedWaterHeaterModes` attribute reflects what the device actually reports. The **Set Water Heater Mode** dropdown always lists every mode above, because Hubitat fixes a command's options for the whole driver and can't narrow them per device. Choosing a mode your heater doesn't offer does nothing to the heater; the driver refuses it and logs an error naming the modes it does offer.
 
+**Vacation is easy to start and harder to end.** Setting `vacation` starts an Away event on the heater. While it runs, the heater ignores mode, on/off and away changes (the setpoint still goes through), and the driver logs a warning when you send one. To end it, use **Resume Schedule** with live updates on, or end it in the Rheem app. Some heaters report a vacation as `awayMode` away with their mode unchanged, rather than as `vacation`.
+
 ### Capabilities
 `Switch` · `ThermostatHeatingSetpoint` · `ThermostatOperatingState` · `ThermostatMode` · `EnergyMeter` · `Refresh` · `Initialize`
 
@@ -212,11 +233,11 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `thermostatMode` | `heat` / `auto` / `emergency heat` / `off` | RM-compatible mode derived from water heater mode. There is no cooling mode: `cool()` logs a warning and does nothing |
 | `supportedThermostatModes` | JSON array | RM thermostat modes available on this device |
 | `hotWaterLevel` | 0 / 33 / 66 / 100 | Tank hot water availability |
-| `awayMode` | `away` / `home` | Away mode state |
+| `awayMode` | `away` / `home` | See [Away mode](#away-mode) |
 | `online` | `true` / `false` | Device connectivity |
-| `energyToday` | kWh | Energy used today so far. Starts again at midnight |
-| `energy` | kWh | The same value as `energyToday`. It's the standard `EnergyMeter` attribute, which energy apps and integrations look for |
-| `energyLast24Hours` | kWh | Energy used in the last 24 hours, like the app's 24 Hrs. view |
+| `energyToday` | kWh, or kBTU on gas heaters | Energy used today so far, in the unit the app shows. Starts again at midnight |
+| `energy` | kWh | Today's energy as the standard `EnergyMeter` attribute, which energy apps and integrations look for. Always kWh, so on a gas heater it's `energyToday` converted |
+| `energyLast24Hours` | kWh, or kBTU on gas heaters | Energy used in the last 24 hours, like the app's 24 Hrs. view |
 | `waterUsageToday` | gallons | Hot water used today so far. Starts again at midnight |
 | `waterUsageLast24Hours` | gallons | Hot water used in the last 24 hours |
 | `leakSensor` | `connected` / `not connected` | Leak sensor |
@@ -225,8 +246,17 @@ Not all modes are available on every device — the `supportedWaterHeaterModes` 
 | `compressorHealth` | % | Compressor health — heat pump units only |
 | `tankHealthStatus` | text | The app's wording under the bar, e.g. "Element operating normally" |
 | `compressorHealthStatus` | text | e.g. "Compressor life is normal" — heat pump units only |
+| `demandResponse` | `active` / `inactive` | Whether your utility is adjusting the heater right now (a load-control event). Only on units that report it |
+| `alertCount` | number | How many alerts the Rheem app is showing. The alert text itself isn't available from Rheem's API |
+| `scheduleStatus` | text | The heater's own schedule, e.g. `Following Schedule` or `Schedule overridden until 02:13 AM` (Rheem's wording, so match on `overridden` rather than the whole text); `none` if it has no schedule |
+| `wifiSignal` | dBm | Only with live updates on, because Rheem sends it no other way |
+| `liveUpdateStatus` | `connected` / `reconnecting` / `off` | See [Live updates](#live-updates-experimental) |
 
-The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Gas heaters report energy in kBTU, so the energy attributes stay empty on them; water use is reported where the heater measures it.
+`resumeSchedule()` does what the app's **Resume** button does: it ends a manual override, away or vacation included, and puts the heater back on its own schedule. Ending an Away event this way needs live updates on, because Rheem asks for confirmation over that connection. In Rule Machine, it's a custom action with no parameter.
+
+**On a dashboard**, use the **Thermostat** template to change the setpoint: its up and down buttons call `setHeatingSetpoint`. An Attribute tile only displays the value. A community user confirmed this on a Gen 5 heat pump heater; the tile also shows fields that don't apply to a water heater, which you can hide with the dashboard's CSS.
+
+The usage figures come from the app's Usage Report and are read at five past every hour, since the report changes about that often. Water use is reported where the heater measures it.
 
 The Product Health and usage attributes only appear if your heater reports them. A unit with no leak sensor or shut-off valve won't show those attributes at all.
 
@@ -239,14 +269,41 @@ The Product Health and usage attributes only appear if your heater reports them.
 | Water Heater Serial Number | Which water heater this device controls. Filled in automatically on first connect; set it yourself to choose a different one, copying from the `waterHeater0` / `waterHeater1` / … state variables on the Commands tab. |
 | Temperature Unit | `F` or `C`. A new device starts with your hub's own scale. |
 | Poll Interval | How often to refresh state from the cloud (default: 5 minutes) |
+| Live Updates | Off by default. See [Live updates](#live-updates-experimental) |
 | Enable Debug Logging | Logs detailed info to the Hubitat log (auto-disables after 30 minutes) |
 
 ---
 
+## Live updates (experimental)
+
+Normally the driver checks EcoNet on the poll interval, so a change made at the thermostat or in the Rheem app can take up to that long to show in Hubitat. Turn on **Live updates** in a device's preferences and it also listens on the same live connection the Rheem app uses, so changes arrive within a second or two. It's the only way Rheem sends the unit's Wi-Fi signal, too.
+
+- Polling carries on as before. It's still how the driver finds its unit, reads energy use, and catches up if the live connection drops, so you can lengthen the poll interval but shouldn't turn it off.
+- `liveUpdateStatus` shows whether the connection is up. If it drops, the driver logs one warning, keeps retrying (from 30 seconds, backing off to 15 minutes), and logs a line when it's back.
+- A connection can also go quiet without dropping: still shown as `connected`, but nothing arrives. When a poll finds a setting changed that live updates never delivered, the driver reopens the connection and logs a line. So with a long poll interval it can take that long to notice.
+- Each device makes its own connection.
+
+It's marked experimental because it depends on Hubitat's MQTT client and Rheem's broker behaving over long periods, which hasn't been tested widely yet.
+
+## Away mode
+
+In EcoNet, home and away belong to the **location**, not to one unit: it's the "I'm Home" / "I'm Away" switch in the Rheem app. `setAwayMode()` changes that same switch, so setting it on one Hubitat device affects the EcoNet equipment at that location, and the other devices' `awayMode` follows. You only need to send it to one of them.
+
+On a thermostat, going away also moves the setpoints to the away temperatures set in the Rheem app, and coming home puts it back on its schedule.
+
+Before 1.0, `setAwayMode()` showed `away` for a few seconds and then went back to `home`, because the driver sent the change to the unit and Rheem ignored it.
+
+## When a setting doesn't take
+
+Rheem accepting a command only means it reached Rheem's cloud. Most units then apply it within seconds, but some ignore some settings. The device shows your change straight away; if the unit still reports the old setting about a minute later, the driver puts the device back to what the unit actually reports and logs one warning naming the setting.
+
 ## Notes
 
+- **Stable names**: since 1.0, attribute, command and preference names stay as they are, so rules and dashboards built on them keep working. Renaming or removing one would mean a 2.0. New ones may still be added.
 - **Cloud-dependent**: All communication goes through Rheem's ClearBlade cloud API. Local control is not possible.
-- **Commands**: Sent over MQTT (TLS, port 1884 on `rheem.rheemconnect.com`), the way the Rheem mobile app and Home Assistant send them. The driver opens the connection on the first command and closes it after a minute without one. Versions before 0.5.1 sent commands through ClearBlade's REST messaging endpoint instead; since late November 2026 Rheem refuses that with **403 Forbidden**, so if commands fail with that error, update to 0.5.1 or later. The REST endpoint is still tried if the MQTT connection can't be made.
+- **Commands**: Sent over MQTT (TLS, port 1884 on `rheem.rheemconnect.com`), the way the Rheem mobile app and Home Assistant send them. With [live updates](#live-updates-experimental) on, commands use that connection. Otherwise the driver opens one on the first command and closes it after a minute without one. Versions before 0.5.1 sent commands through ClearBlade's REST messaging endpoint instead; since late November 2026 Rheem refuses that with **403 Forbidden**, so if commands fail with that error, update to 0.5.1 or later. The REST endpoint is still tried if the MQTT connection can't be made.
+- **Setpoints are whole °F**: EcoNet takes setpoints in whole degrees Fahrenheit, so the driver rounds what it's given toward the change you asked for. A dashboard thermostat tile steps by 0.5° by default; each press still moves the setpoint a whole degree, so the tile shows 0.5 and then jumps to the next whole degree. To make the buttons match the heater and the Rheem app, set the increment to 1 at the bottom of the tile's settings. If the hub's **Temp Scale** (Settings → Hub Details) and the driver's **Temperature unit** differ, the device page's Commands tab shows the wrong unit and step when **Show common commands first** is on (°C and 0.5 on a Celsius hub, °F and 1 on Fahrenheit). Hubitat takes those from the hub, not the driver, so keep the two the same. The value itself is still read in the driver's unit.
+- **Command values**: commands accept values the way Rule Machine, webCoRE, dashboards and Maker API send them. Mode and fan names ignore capitalisation and extra spaces (`Heat Pump` works as well as `heat pump`), numbers can arrive as text, and a value added to a command that takes none, such as `resumeSchedule` in a Rule Machine custom action, is ignored. `setAwayMode` takes `away` or `home` (`true` / `false` also work). A value the driver can't use, such as a setpoint that isn't a number or an unknown mode, is refused with an error in the log naming it; nothing is sent to the unit. Before 1.0, any away value other than exactly `away` set the unit home, and any fan mode other than exactly `auto` turned the fan on.
 - **Brief outages are normal**: EcoNet occasionally times out, and a hub's DNS can blip. The driver keeps the last readings and tries again at the next poll. A run of failed polls logs one warning when it starts and one line when it's reaching EcoNet again; it's logged as an error only if it lasts half an hour.
 - **Multiple devices**: One Hubitat device controls one physical unit — see [If you have more than one thermostat or water heater](#if-you-have-more-than-one-thermostat-or-water-heater) above.
 
@@ -267,7 +324,7 @@ If you build one you like, share it in the [community thread](https://community.
 
 Post in the [community thread](https://community.hubitat.com/t/drivers-rheem-econet-thermostat-water-heater/163127). It helps to include:
 
-- the driver version — on the device page, under **Data**, as `driverVersion`
+- the driver version — on the device page, under **Data**, as `driverVersion` (after an update it changes at the next poll)
 - a few minutes of the device's log with **Enable debug logging** on
 
 Logs are safe to paste publicly: since 0.4.0 they show only the last four characters of serial numbers and account ids, and never your full email address. (Don't paste the **State Variables** or **Preferences** — those hold the full serial number, because that's where you copy it from.)

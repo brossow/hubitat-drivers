@@ -138,6 +138,7 @@ class FakeMqtt {
     Exception publishError = null
     String rejectToken = null          // a connect with this token as user name is refused
     List<Map> connects = []
+    List<String> subscriptions = []
     int disconnects = 0
     Closure onPublish = null
 
@@ -147,6 +148,7 @@ class FakeMqtt {
         connects << [broker: broker, clientId: clientId, username: username, password: password]
         connected = true
     }
+    void subscribe(String topic) { subscriptions << topic }
     void publish(String topic, String payload, int qos, boolean retained) {
         if (!connected) throw new IllegalStateException("publish while not connected")
         if (publishError) throw publishError
@@ -154,6 +156,8 @@ class FakeMqtt {
     }
     boolean isConnected() { connected }
     void disconnect() { connected = false; disconnects++ }
+    /** Tests hand parse() JSON of [topic, payload]; the hub's own format is opaque. */
+    Map parseMessage(String description) { new JsonSlurper().parseText(description) as Map }
 }
 
 class FakeDevice {

@@ -1,6 +1,6 @@
 /**
  * Rheem EcoNet Water Heater — Hubitat Driver
- * Version: 0.5.1
+ * Version: 1.0.0
  *
  * Inspired by the Home Assistant pyeconet integration.
  * Uses the ClearBlade cloud REST API for polling and MQTT for commands.
@@ -52,9 +52,14 @@ metadata {
         attribute "compressorHealth",          "number"   // % — heat pump units only
         attribute "tankHealthStatus",          "string"   // the app's text, e.g. "Element operating normally"
         attribute "compressorHealthStatus",    "string"   // e.g. "Compressor life is normal"
+        attribute "demandResponse",            "enum", ["active", "inactive"]   // utility load-control event
+        attribute "alertCount",                "number"   // active alerts in the Rheem app
+        attribute "scheduleStatus",            "string"   // e.g. "Following Schedule", or "none"
+        attribute "wifiSignal",     "number"   // dBm; arrives only with live updates
+        attribute "liveUpdateStatus", "enum", ["connected", "reconnecting", "off"]
         // Usage Report. energy (EnergyMeter) is today's kWh too; these say what they are.
-        attribute "energyToday",               "number"   // kWh — same as energy, named for what it is
-        attribute "energyLast24Hours",         "number"   // kWh
+        attribute "energyToday",               "number"   // kWh, or kBTU on gas heaters, as the app shows it
+        attribute "energyLast24Hours",         "number"   // kWh, or kBTU on gas heaters
         attribute "waterUsageToday",           "number"   // gallons
         attribute "waterUsageLast24Hours",     "number"   // gallons
 
@@ -63,6 +68,7 @@ metadata {
             constraints: ["off", "electric", "energy saving", "heat pump",
                           "high demand", "gas", "performance", "vacation"]
         ]]
+        command "resumeSchedule"   // the app's Resume button: end an override and follow the schedule
         command "setAwayMode", [[
             name: "Away Mode", type: "ENUM", constraints: ["away", "home"]
         ]]
@@ -82,6 +88,8 @@ metadata {
         input name: "pollInterval", type: "enum",     title: "Poll interval",
               options: ["1 minute", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour"],
               defaultValue: "5 minutes", required: true
+        input name: "liveUpdates", type: "bool", defaultValue: false,
+              title: "Live updates (experimental) — show changes as they happen, over the same connection the Rheem app uses"
         input name: "logEnable",    type: "bool",     title: "Enable debug logging", defaultValue: false
     }
 }
@@ -89,7 +97,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-@Field String DRIVER_VERSION = "0.5.1"
+@Field String DRIVER_VERSION = "1.0.0"
 @Field String LOG_TAG        = "EcoNet WH"
 @Field String UNIT_NOUN      = "water heater"
 @Field String UNIT_TITLE     = "Water heater"
@@ -143,7 +151,7 @@ metadata {
 // ---------------------------------------------------------------------------
 // Lifecycle  (installed, updated and refresh are in the shared code)
 // ---------------------------------------------------------------------------
-def initialize() {
+def initialize(ignored = null) {
     logDebug "Initializing"
     // Start clean, but keep the mode on() restores: initialize also runs at every hub
     // startup, and wiping it there meant on() forgot a mode the user had set.
@@ -173,14 +181,9 @@ void applyUnit(Map equip) {
     state.genericType   = equip["@TYPE"]   // e.g. gasWaterHeater, tanklessWaterHeater, heatPumpWaterHeater
     state.supportsMode  = (equip["@MODE"] != null)
     state.supportsOnOff = (equip["@ENABLED"] != null)
-    state.modeEnumText  = equip["@MODE"]?.constraints?.enumText
-    state.setpointLow   = equip["@SETPOINT"]?.constraints?.lowerLimit
-    state.setpointHigh  = equip["@SETPOINT"]?.constraints?.upperLimit
-
-    if (!state.fieldsLogged) {
-        state.fieldsLogged = true
-        logFields(equip)
-    }
+    state.modeEnumText  = enumTextOf(equip["@MODE"])
+    state.setpointLow   = intField(constraintsOf(equip["@SETPOINT"])?.lowerLimit)
+    state.setpointHigh  = intField(constraintsOf(equip["@SETPOINT"])?.upperLimit)
 
     updateAttributes(equip)
 
@@ -199,7 +202,7 @@ void updateAttributes(Map equip) {
     def unit = tempUnitLabel()
 
     // Setpoint (water temperature target)
-    def sp = equip["@SETPOINT"]?.value
+    def sp = intField(equip["@SETPOINT"])
     if (sp != null) {
         def disp = toDisplayTemp(sp as Integer)
         sendEvent(name: "heatingSetpoint",    value: disp, unit: unit)
@@ -250,8 +253,18 @@ void updateAttributes(Map equip) {
     // Away mode
     def away = equip["@AWAY"]
     if (away != null) sendEvent(name: "awayMode", value: away ? "away" : "home")
+    // A vacation shows up as away, so the heater being home again means it has ended
+    if (away != null && !away) state.remove("vacationSent")
 
     updateProductHealth(equip)
+
+    // A utility load-control (demand response) event. The field's value is empty when
+    // none is running; while one is, the app tells the user the tank temperature has
+    // been changed for it.
+    if (equip.containsKey("@DRACTIVE")) {
+        def dr = fieldValue(equip["@DRACTIVE"])?.toString()?.trim()?.toLowerCase()
+        sendEvent(name: "demandResponse", value: (dr && !(dr in ["0", "false"])) ? "active" : "inactive")
+    }
 }
 
 // Product Health. Each attribute is sent only when the unit reports the field, so a
@@ -290,21 +303,6 @@ String statusText(def field) {
     return s ?: null
 }
 
-// Once a session, at debug level: every field this unit reports and its value, so a
-// new unit can be checked against the app and its other fields understood. The
-// unit's name is left out, and any identifier inside a value is masked, because
-// people paste these logs into the forum.
-void logFields(Map equip) {
-    def fields = equip.keySet().findAll { it.toString().startsWith("@") }.sort()
-    logDebug "Fields reported: ${fields}"
-    def ids = [equip.serial_number, equip.device_name, state.accountId].findAll { it }*.toString()
-    fields.findAll { it != "@NAME" }.each { k ->
-        def text = JsonOutput.toJson(equip[k])
-        ids.each { id -> text = text.replace(id, maskId(id)) }
-        logDebug "Field ${k} = ${text}"
-    }
-}
-
 Integer percentValue(def field) {
     def v = (field instanceof Map) ? field.value : null
     if (v == null || !v.toString().isNumber()) return null
@@ -333,6 +331,7 @@ Integer percentValue(def field) {
              todayAttr: "waterUsageToday", last24Attr: "waterUsageLast24Hours"],
 ]
 @Field Integer YESTERDAY_SETTLED_HOUR = 3
+@Field BigDecimal KWH_PER_KBTU = 0.29307107
 
 void scheduleUsage() {
     unschedule("fetchUsage")
@@ -372,17 +371,15 @@ void updateUsage(String kind, Map k) {
     logDebug "${k.label.capitalize()} ${today}: ${describeHours(result.hours as Map)} (${plainMessage(result.message)})"
 
     String unit = usageUnit(kind, result.message as String)
-    if (unit == null) {
-        // Gas heaters report energy in kBTU, and the EnergyMeter attribute is kWh
-        state[kind + "Unsupported"] = true
-        log.info "${LOG_TAG}: this ${UNIT_NOUN} reports its energy use in kBTU, so the energy attributes (kWh) are not used."
-        return
-    }
 
     Map todayHours = result.hours as Map
     def total = usageTotal(todayHours.values())
     sendEvent(name: k.todayAttr, value: total, unit: unit)
-    if (k.standardAttr) sendEvent(name: k.standardAttr, value: total, unit: unit)
+    // EnergyMeter's attribute is always kWh, so a gas heater's kBTU is converted for it
+    if (k.standardAttr) {
+        def kwh = (unit == "kBTU") ? (total * KWH_PER_KBTU).setScale(2, BigDecimal.ROUND_HALF_UP) : total
+        sendEvent(name: k.standardAttr, value: kwh, unit: "kWh")
+    }
     state.remove(kind + "ErrorLogged")
 
     Map past = yesterdayHours(kind, k, yesterday, tz)
@@ -458,16 +455,16 @@ Map requestUsage(Map k, String day, def tz) {
     return result
 }
 
-// The unit to report, or null when the reading can't be reported. Energy is kWh;
-// a gas heater's kBTU doesn't fit the kWh EnergyMeter attribute. The response
-// message names the unit; without one, gas heaters are kBTU, as in pyeconet.
+// The unit a reading is in. The response message names it; without one, gas heaters
+// are kBTU and everything else kWh, as in pyeconet. Readings keep the unit the app
+// shows them in.
 String usageUnit(String kind, String message) {
     def m = message?.toLowerCase() ?: ""
     if (kind == "water") return (m.contains("liter") || m.contains("litre")) ? "L" : "gal"
-    if (m.contains("kbtu")) return null
+    if (m.contains("kbtu")) return "kBTU"
     if (m.contains("kwh"))  return "kWh"
     def t = state.genericType as String
-    return (t == "gasWaterHeater" || t == "tanklessWaterHeater") ? null : "kWh"
+    return (t == "gasWaterHeater" || t == "tanklessWaterHeater") ? "kBTU" : "kWh"
 }
 
 BigDecimal usageTotal(Collection values) {
@@ -510,11 +507,11 @@ def resolveModeDisplay(Map equip) {
     def genericType   = equip["@TYPE"] as String
 
     // If device uses @ENABLED and it's currently off, short-circuit
-    if (supportsOnOff && equip["@ENABLED"]?.value == 0) return "off"
+    if (supportsOnOff && fieldValue(equip["@ENABLED"]) == 0) return "off"
 
     if (supportsMode) {
-        def enumText  = equip["@MODE"]?.constraints?.enumText
-        def modeIndex = equip["@MODE"]?.value
+        def enumText  = enumTextOf(equip["@MODE"])
+        def modeIndex = intField(equip["@MODE"])
         if (enumText && modeIndex != null && modeIndex < enumText.size()) {
             return modeTextToDisplay(enumText[modeIndex] as String, genericType)
         }
@@ -538,7 +535,7 @@ def buildSupportedModes(Map equip) {
     def genericType   = equip["@TYPE"] as String
 
     if (supportsMode) {
-        equip["@MODE"]?.constraints?.enumText?.each { text ->
+        enumTextOf(equip["@MODE"])?.each { text ->
             def display = modeTextToDisplay(text as String, genericType)
             if (display && !modes.contains(display)) modes << display
         }
@@ -578,12 +575,13 @@ def parseHotWaterLevel(String icon) {
 // Commands
 // ---------------------------------------------------------------------------
 // Switch capability
-def on() {
+def on(ignored = null) {
     // Restore last known active mode; fall back to a type-appropriate default
     def mode = state.lastActiveMode as String
     if (!mode && (state.supportsOnOff as Boolean)) {
         // Nothing remembered: power on in whatever mode the unit is already set to,
         // rather than guessing a mode it might not offer
+        warnIfOnVacation("on/off")
         if (publishCommand(["@ENABLED": 1])) sendEvent(name: "switch", value: "on")
         return
     }
@@ -594,13 +592,14 @@ def on() {
     setWaterHeaterMode(mode)
 }
 
-def off() {
+def off(ignored = null) {
     setWaterHeaterMode("off")
 }
 
 def setHeatingSetpoint(temp) {
     logDebug "setHeatingSetpoint(${temp})"
-    def t    = temp as BigDecimal
+    def t    = numberArg(temp, "setpoint")
+    if (t == null) return
     def lo   = toDisplayTemp(state.setpointLow  as Integer ?: 90)
     def hi   = toDisplayTemp(state.setpointHigh as Integer ?: 140)
     def unit = tempUnitLabel()
@@ -609,15 +608,18 @@ def setHeatingSetpoint(temp) {
         log.error "EcoNet WH: setpoint ${t}${unit} out of range [${lo}–${hi}]"
         return
     }
-    int tempF = toFahrenheit(t).intValue()
+    int tempF = setpointToFahrenheit(t, device.currentValue("heatingSetpoint")).intValue()
     if (!publishCommand(["@SETPOINT": tempF])) return
     // Report what was actually sent (whole °F), so the tile doesn't change again on the next poll
     sendEvent(name: "heatingSetpoint",    value: toDisplayTemp(tempF), unit: unit)
     sendEvent(name: "thermostatSetpoint", value: toDisplayTemp(tempF), unit: unit)
 }
 
-def setWaterHeaterMode(String mode) {
-    logDebug "setWaterHeaterMode(${mode})"
+def setWaterHeaterMode(requested) {
+    logDebug "setWaterHeaterMode(${requested})"
+    def mode = choiceText(requested)
+    if (!mode) { log.error "${LOG_TAG}: setWaterHeaterMode needs a mode"; return }
+    if (mode != "vacation") warnIfOnVacation("mode")
     def payload = buildModePayload(mode)
     if (payload == null) return   // error already logged in buildModePayload
     if (!publishCommand(payload)) return
@@ -626,17 +628,35 @@ def setWaterHeaterMode(String mode) {
     def tMode = WH_MODE_TO_THERMOSTAT[mode]
     if (tMode) sendEvent(name: "thermostatMode", value: tMode)
     if (!(mode in INACTIVE_MODES)) state.lastActiveMode = mode
+    if (mode == "vacation") state.vacationSent = true
 }
 
-def setAwayMode(String mode) {
+def setAwayMode(mode) {
     logDebug "setAwayMode(${mode})"
-    if (publishCommand(["@AWAY": (mode == "away")])) sendEvent(name: "awayMode", value: mode)
+    // Anything but exactly "away" used to set home, "Away" included
+    Boolean away = awayArg(mode)
+    if (away == null) return
+    warnIfOnVacation("away mode")
+    if (publishAway(away)) sendEvent(name: "awayMode", value: away ? "away" : "home")
+}
+
+// Vacation starts an Away event, and while it runs the heater ignores mode, on/off and
+// away changes: a Gen 5 heat pump heater took vacation and a new setpoint from Hubitat,
+// then ignored energy saving and home until the Rheem app ended it (2026-11-30).
+// That heater reported the vacation as away with its mode unchanged, so the driver also
+// remembers sending one until a poll shows the heater home again.
+// The command is still sent, since other units may differ; this says why it won't stick.
+private void warnIfOnVacation(String what) {
+    if (device.currentValue("waterHeaterMode") != "vacation" && !state.vacationSent) return
+    log.warn "${LOG_TAG}: the heater is on vacation, and it usually ignores ${what} changes until the vacation ends. " +
+             "End it with Resume Schedule (needs live updates on) or in the Rheem app."
 }
 
 // ThermostatMode capability — maps RM thermostat modes to water heater modes.
 // "heat" resolves to the best available heating mode on this device.
-def setThermostatMode(String thermostatMode) {
-    logDebug "setThermostatMode(${thermostatMode})"
+def setThermostatMode(requested) {
+    logDebug "setThermostatMode(${requested})"
+    def thermostatMode = choiceText(requested)
     def supported = (state.supportedModesList ?: []) as List
     switch (thermostatMode) {
         case "off":
@@ -664,13 +684,28 @@ def setThermostatMode(String thermostatMode) {
     }
 }
 
-def heat()          { setThermostatMode("heat") }
-def auto()          { setThermostatMode("auto") }
-def emergencyHeat() { setThermostatMode("emergency heat") }
+// Commands that take no value accept one and ignore it, as Rule Machine makes it easy to
+// add one (see "Command values" in the shared code).
+def heat(ignored = null)          { setThermostatMode("heat") }
+def auto(ignored = null)          { setThermostatMode("auto") }
+def emergencyHeat(ignored = null) { setThermostatMode("emergency heat") }
 
 // The ThermostatMode capability declares cool(), and a dashboard tile or rule can call
 // it. Without a definition that call throws MissingMethodException.
-def cool()          { setThermostatMode("cool") }
+def cool(ignored = null)          { setThermostatMode("cool") }
+
+// The Thermostat dashboard tile works with a water heater (community post #58), but it
+// also has cooling and fan controls, and a tap on one calls these. Without them it
+// throws an error. Not declared commands: they only catch those calls.
+def setCoolingSetpoint(ignored = null) {
+    log.warn "${LOG_TAG}: a water heater has no cooling setpoint — ignored"
+}
+def setThermostatFanMode(ignored = null) {
+    log.warn "${LOG_TAG}: a water heater has no fan — ignored"
+}
+def fanAuto(ignored = null)      { setThermostatFanMode() }
+def fanOn(ignored = null)        { setThermostatFanMode() }
+def fanCirculate(ignored = null) { setThermostatFanMode() }
 
 // Build the MQTT payload for a mode change.
 // Correctly handles all three device control styles and the ELECTRICGAS dual-mode entry.
@@ -738,6 +773,8 @@ def findModeIndex(List enumText, String display, String genericType) {
 //             List unitsIn(Map equip) — the units in one equipment record that
 //                                       this driver controls ([] if none)
 //             void applyUnit(Map equip) — cache unit details, publish attributes
+//   attributes alertCount, scheduleStatus, wifiSignal, liveUpdateStatus — sent here
+//   preference liveUpdates (bool)
 // ---------------------------------------------------------------------------
 
 @Field String REST_BASE     = "https://rheem.rheemconnect.com/api/v/1"
@@ -746,8 +783,38 @@ def findModeIndex(List enumText, String display, String genericType) {
 @Field Integer LOGIN_RETRY_MIN = 120    // seconds; doubles with each failed login…
 @Field Integer LOGIN_RETRY_MAX = 3600   // …up to this cap
 @Field Integer POLL_FAILURE_ERROR_AFTER = 1800   // seconds of failed polls before it's logged as an error
-@Field String  MQTT_BROKER       = "ssl://rheem.rheemconnect.com:1884"
-@Field Integer MQTT_IDLE_SECONDS = 60     // close the command connection after this long unused
+@Field Integer COMMAND_CONFIRM_AFTER    = 45     // seconds a unit gets to report a command's change
+@Field String  MQTT_BROKER              = "ssl://rheem.rheemconnect.com:1884"
+@Field Integer LIVE_RETRY_MIN           = 30     // seconds; doubles after each failed connection…
+@Field Integer LIVE_RETRY_MAX           = 900    // …up to this cap
+@Field Integer RESUME_DIALOG_WINDOW     = 60     // seconds a resume's confirmation dialog is accepted for
+@Field Integer MQTT_IDLE_SECONDS        = 60     // close a command-only connection after this long unused
+@Field Integer LIVE_QUIET_SECONDS       = 180    // live updates this quiet when a poll finds a change: suspect…
+@Field Integer LIVE_CHECK_AFTER         = 15     // …and reconnect if nothing arrives in this many seconds
+
+// Fields that trigger an action rather than hold a setting, so there is nothing to
+// compare afterwards
+@Field List ACTION_FIELDS = ["@SCHEDULERESUME"]
+
+// The selected unit's latest full record, for applying live updates, which carry only
+// the fields that changed. Memory only: the next poll fills it again after a restart.
+@Field static java.util.concurrent.ConcurrentHashMap LIVE_RECORDS = new java.util.concurrent.ConcurrentHashMap()
+
+// When each device's live connection last delivered anything, for noticing one that
+// stays connected but goes quiet. Memory only, like LIVE_RECORDS.
+@Field static java.util.concurrent.ConcurrentHashMap LIVE_HEARD_AT = new java.util.concurrent.ConcurrentHashMap()
+
+// Settings Rheem sends over live updates the moment they change. A poll that finds one
+// changed when live updates have said nothing means the connection has gone quiet.
+// Not the schedule status: its override end time is known to differ between the two.
+@Field List LIVE_WATCHED_FIELDS = ["@SETPOINT", "@HEATSETPOINT", "@COOLSETPOINT", "@MODE", "@AWAY", "@ENABLED", "@FANSPEED"]
+
+// Plain words for the fields commands change, for the "didn't take effect" warning
+@Field Map FIELD_WORDS = [
+    "@AWAY": "away mode", "@MODE": "mode", "@ENABLED": "on/off", "@SETPOINT": "setpoint",
+    "@HEATSETPOINT": "heating setpoint", "@COOLSETPOINT": "cooling setpoint",
+    "@FANSPEED": "fan speed", "@FANMODE": "fan mode", "@DEHUMSETPOINT": "dehumidifier setpoint",
+]
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -764,7 +831,7 @@ def installed() {
 def updated() {
     logDebug "Driver updated — re-initializing"
     unschedule()
-    mqttIdleDisconnect()   // new credentials mean a new session token
+    liveDisconnect()   // closes any MQTT connection; new credentials mean a new session token
     if (settings.logEnable) runIn(1800, "logsOff")
     initialize()
 }
@@ -780,10 +847,18 @@ void startSession() {
         return
     }
     schedulePoll()
+    if (!settings.liveUpdates) {
+        liveDisconnect()
+        sendEvent(name: "liveUpdateStatus", value: "off")
+    }
     login()
 }
 
-def refresh() {
+def uninstalled() {
+    liveDisconnect()
+}
+
+def refresh(ignored = null) {
     if (state.userToken) {
         fetchEquipment()
         return
@@ -916,6 +991,9 @@ Integer httpErrorStatus(Exception e) {
 // Fetch equipment  ——  POST /code/{systemKey}/getUserDataForApp
 // ---------------------------------------------------------------------------
 def fetchEquipment() {
+    // An update through HPM or Import replaces the code without running updated(), so
+    // the version under Data would otherwise stay at the old one until Save Preferences
+    if (device.getDataValue("driverVersion") != DRIVER_VERSION) device.updateDataValue("driverVersion", DRIVER_VERSION)
     if (!state.userToken) {
         // After a failed login a retry is already scheduled — don't add an attempt on every poll
         if (!loginBackoffActive()) login()
@@ -935,7 +1013,7 @@ def fetchEquipment() {
                 def data = resp.data
                 if (data?.success) {
                     pollSucceeded()
-                    parseLocations(data.results.locations)
+                    readLocations(data.results?.locations)
                 } else {
                     pollFailed("EcoNet returned success=false")
                 }
@@ -988,6 +1066,23 @@ void pollSucceeded() {
     state.remove("pollFailureReported")
 }
 
+// A unit sending something the driver can't read is a bug to report, not a network
+// failure: inside the poll's error handling it used to look like "couldn't reach
+// EcoNet". Say what it is, once per kind of error, and keep the last readings.
+void readLocations(def locations) {
+    try {
+        parseLocations((locations instanceof List) ? locations as List : [])
+        state.remove("readErrorLogged")
+    } catch (Exception e) {
+        def what = "${e.class.simpleName}: ${e.message}".toString()
+        if (state.readErrorLogged != what) {
+            state.readErrorLogged = what
+            log.error "${LOG_TAG}: couldn't read this ${UNIT_NOUN}'s data (${scrub(what)}). Please report this in the " +
+                      "community thread with a debug log — the device keeps its last readings meanwhile."
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Parse location/equipment response and select this device's unit
 //
@@ -999,6 +1094,7 @@ void pollSucceeded() {
 void parseLocations(List locations) {
     def units       = []
     def places      = []   // parallel to units: location name for each, may be null
+    def locationIds = []   // parallel to units: away mode is set on the location, not the unit
     def unavailable = []   // units the API flags with an error
     locations.each { loc ->
         def place = loc?.name ?: loc?.location_name
@@ -1012,6 +1108,7 @@ void parseLocations(List locations) {
                 mine.each { unit ->
                     units  << unit
                     places << place
+                    locationIds << loc?.location_id
                 }
             }
         }
@@ -1039,6 +1136,7 @@ void parseLocations(List locations) {
         // identity too, so queued commands can't still reach the previous unit.
         state.remove("deviceId")
         state.remove("serialNumber")
+        state.remove("locationId")
         return
     }
 
@@ -1060,12 +1158,365 @@ void parseLocations(List locations) {
 
     state.deviceId     = equip.device_name
     state.serialNumber = equip.serial_number
+    state.locationId   = locationIds[idx]
+    checkLiveMissedChange(LIVE_RECORDS[device.id.toString()] as Map, equip)
+    LIVE_RECORDS[device.id.toString()] = copyRecord(equip)
+    // Live updates connect once a unit is selected, since updates are matched to it.
+    // After that the poll is the chance to notice a connection that dropped without
+    // saying so, or one still using a session token that has since been replaced.
+    if (settings.liveUpdates && state.userToken && !state.liveRetryAt &&
+            (!liveIsConnected() || state.liveToken != state.userToken)) liveConnect()
 
     if (state.unavailableLogged) {
         state.remove("unavailableLogged")
         log.info "${LOG_TAG}: ${UNIT_NOUN} ${maskId(unitId(equip))} is reporting normally again."
     }
+    if (!state.fieldsLogged) {
+        state.fieldsLogged = true
+        logFields(equip)
+    }
     applyUnit(equip)
+    applyCommonAttributes(equip)
+    checkCommandApplied(equip)
+}
+
+// Attributes every EcoNet unit may report, thermostat or water heater
+void applyCommonAttributes(Map equip) {
+    // Active alerts, as a count. The app shows their text, which the API doesn't send.
+    def alerts = equip["@ALERTCOUNT"]
+    if (alerts != null && alerts.toString().isInteger()) sendEvent(name: "alertCount", value: alerts as Integer)
+
+    // Wi-Fi signal strength comes only with live updates; the REST poll never has it
+    def signal = fieldValue(equip["@SIGNAL"])
+    if (signal != null && signal.toString().isInteger()) sendEvent(name: "wifiSignal", value: signal as Integer, unit: "dBm")
+
+    // The unit's own schedule: "Following Schedule" or "Schedule overridden" where it
+    // has one. Empty means no schedule, and an empty event would be dropped.
+    def schedule = equip["@SCHEDULESTATUS"]
+    if (schedule instanceof Map) schedule = schedule.value
+    // An override arrives as "Schedule overridden\n Until 02:13 AM": one line, as a
+    // sentence ("Schedule overridden until 02:13 AM"), reads better on a tile
+    if (schedule != null) sendEvent(name: "scheduleStatus",
+        value: schedule.toString().replaceAll(/\s+/, " ").trim().replaceAll(/ Until\b/, " until") ?: "none")
+}
+
+// Once a session, at debug level: every field this unit reports and its value, so a
+// new unit can be checked against the app and its other fields understood. The
+// unit's name is left out, and any identifier inside a value is masked, because
+// people paste these logs into the forum.
+void logFields(Map equip) {
+    def fields = equip.keySet().findAll { it.toString().startsWith("@") }.sort()
+    logDebug "Fields reported: ${fields}"
+    def ids = [equip.serial_number, equip.device_name, state.accountId, state.locationId].findAll { it }*.toString()
+    fields.findAll { it != "@NAME" }.each { k ->
+        def text = JsonOutput.toJson(equip[k])
+        ids.each { id -> text = text.replace(id, maskId(id)) }
+        logDebug "Field ${k} = ${text}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live updates (optional)
+//
+// The Rheem app gets changes the moment they happen over MQTT, from the same
+// broker commands go through. With the liveUpdates preference on, the driver
+// subscribes too (as pyeconet does: TLS on port 1884, the session token as user
+// name, the system key as password) and applies each update as it arrives.
+// Updates carry only the fields that changed, so they are merged into the last
+// full record from a poll. Polling carries on regardless: it is what selects the
+// unit and fills the record, and it is the fallback if the connection drops.
+// ---------------------------------------------------------------------------
+void liveConnect() {
+    if (!settings.liveUpdates || !state.userToken || !state.accountId) return
+    state.remove("liveRetryAt")
+    state.remove("liveCheckAt")
+    try {
+        if (liveIsConnected()) interfaces.mqtt.disconnect()
+        interfaces.mqtt.connect(MQTT_BROKER, "hubitat_${device.id}_${now()}".toString(),
+                                state.userToken as String, SYSTEM_KEY)
+        interfaces.mqtt.subscribe("user/${state.accountId}/device/reported".toString())
+        state.liveToken = state.userToken
+        liveConnected()
+    } catch (Exception e) {
+        liveFailed(e.message)
+    }
+}
+
+void liveDisconnect() {
+    unschedule("liveConnect")
+    state.remove("liveRetryAt")
+    state.remove("liveCheckAt")
+    state.remove("mqttTokenHash")
+    try {
+        if (liveIsConnected()) interfaces.mqtt.disconnect()
+    } catch (Exception e) {
+        logDebug "Live updates: disconnect failed: ${e.message}"
+    }
+}
+
+boolean liveIsConnected() {
+    try {
+        return interfaces.mqtt.isConnected()
+    } catch (Exception e) {
+        return false
+    }
+}
+
+void liveConnected() {
+    LIVE_HEARD_AT[device.id.toString()] = now()
+    sendEvent(name: "liveUpdateStatus", value: "connected")
+    state.remove("liveFailures")
+    if (state.liveDownLogged) {
+        state.remove("liveDownLogged")
+        log.info "${LOG_TAG}: live updates reconnected."
+    } else if (!state.liveUpLogged) {
+        state.liveUpLogged = true
+        log.info "${LOG_TAG}: live updates connected — changes now show up as they happen."
+    }
+}
+
+void liveFailed(String reason) {
+    int failures = ((state.liveFailures ?: 0) as Integer) + 1
+    state.liveFailures = failures
+    int delay = Math.min(LIVE_RETRY_MIN * (1 << Math.min(failures - 1, 5)), LIVE_RETRY_MAX)
+    state.liveRetryAt = now() + delay * 1000L
+    runIn(delay, "liveConnect")
+    sendEvent(name: "liveUpdateStatus", value: "reconnecting")
+    // Once per outage; polling keeps the device current meanwhile
+    if (!state.liveDownLogged) {
+        state.liveDownLogged = true
+        log.warn "${LOG_TAG}: live updates disconnected (${reason}). Polling keeps the device up to date; " +
+                 "trying to reconnect, next in ${describeDelay(delay)}."
+    } else {
+        logDebug "Live updates: still disconnected (${reason}), next try in ${describeDelay(delay)}"
+    }
+}
+
+// A connection can stay up while delivering nothing: on a real thermostat (2026-12-04)
+// it went quiet for 40 minutes with the hub still reporting it connected, and two
+// changes made in the Rheem app arrived only with the polls. Hubitat says nothing in
+// that case, so the poll checks: if it finds a watched setting changed and live updates
+// have been quiet for a while, the update may simply be on its way, so it waits a few
+// seconds, and reconnects if still nothing has arrived. A false alarm costs a reconnect.
+void checkLiveMissedChange(Map previous, Map equip) {
+    if (previous == null || !settings.liveUpdates || !liveIsConnected() || state.liveCheckAt) return
+    def missed = LIVE_WATCHED_FIELDS.findAll { k ->
+        previous.containsKey(k) && equip.containsKey(k) && fieldValue(previous[k]) != fieldValue(equip[k])
+    }
+    if (!missed) return
+    Long heard = LIVE_HEARD_AT[device.id.toString()] as Long
+    if (heard != null && now() - heard < LIVE_QUIET_SECONDS * 1000L) return
+    state.liveCheckAt = now()
+    logDebug "Live updates: the poll found ${missed.join(', ')} changed and nothing has arrived live; checking again in ${LIVE_CHECK_AFTER} s"
+    runIn(LIVE_CHECK_AFTER, "liveQuietCheck")
+}
+
+void liveQuietCheck() {
+    Long since = state.liveCheckAt as Long
+    state.remove("liveCheckAt")
+    if (since == null || !settings.liveUpdates) return
+    Long heard = LIVE_HEARD_AT[device.id.toString()] as Long
+    if (heard != null && heard >= since) return
+    log.info "${LOG_TAG}: live updates had stopped arriving although the connection was up, so it was reopened."
+    liveConnect()
+}
+
+/** Hubitat reports the MQTT connection's state changes here. */
+def mqttClientStatus(String status) {
+    logDebug "MQTT: ${status}"
+    if (!settings.liveUpdates) return
+    def s = status?.toLowerCase() ?: ""
+    if (!(s.startsWith("error") || s.contains("lost") || s.contains("disconnect"))) return
+    // A late report of a connection the driver itself replaced (a new session token
+    // means disconnect, then connect) is not an outage
+    if (liveIsConnected()) {
+        logDebug "Live updates: '${status}' while connected — ignored"
+        return
+    }
+    liveFailed(status)
+}
+
+/** Hubitat delivers each MQTT message here. */
+def parse(String description) {
+    LIVE_HEARD_AT[device.id.toString()] = now()   // anything at all shows the connection is delivering
+    def msg = interfaces.mqtt.parseMessage(description)
+    applyLiveUpdate(msg?.payload as String)
+}
+
+void applyLiveUpdate(String payload) {
+    def update
+    try {
+        update = new groovy.json.JsonSlurper().parseText(payload ?: "")
+    } catch (Exception e) {
+        logDebug "Live updates: unreadable message skipped"
+        return
+    }
+    if (!(update instanceof Map) || !state.deviceId) return
+    if (update.device_name?.toString() != state.deviceId?.toString()) return   // another unit on the account
+    if (update.dialog != null) {
+        confirmDialog(update.dialog)
+        return
+    }
+    def record = LIVE_RECORDS[device.id.toString()] as Map
+    if (record == null) return   // nothing to merge into until a poll has run
+    if (onlyOverrideTimeDiffers(record["@SCHEDULESTATUS"], update["@SCHEDULESTATUS"])) update.remove("@SCHEDULESTATUS")
+    def changed = mergeUpdate(record, update)
+    if (!changed) return
+    logDebug "Live update: ${scrub(JsonOutput.toJson(changed))}"
+    applyUnit(record)
+    applyCommonAttributes(record)
+    checkCommandApplied(record)
+}
+
+// ---------------------------------------------------------------------------
+// Resume schedule
+//
+// Cancels a manual override, away or vacation included, and returns the unit to its
+// own schedule — the app's "Resume" button. From pyeconet, where it was observed on
+// real hardware: the command is {"@SCHEDULERESUME": "resume"}, and ending an Away
+// event doesn't apply at once — the cloud sends a confirmation dialog ("Continuing
+// will end Away Event") over MQTT and waits for its message to be sent back. That
+// only arrives with live updates on, and it is accepted only while a resume this
+// driver sent is outstanding, never any dialog that happens along.
+//
+// The command takes no parameter, but Rule Machine makes it easy to add one to a
+// custom action, and resumeSchedule("resume") then failed before the driver ran
+// (MissingMethodException, community post #58, 2026-12-12). Any argument is ignored.
+// ---------------------------------------------------------------------------
+def resumeSchedule(ignored = null) {
+    logDebug "resumeSchedule()"
+    if (device.currentValue("scheduleStatus") == null) {
+        log.error "${LOG_TAG}: this ${UNIT_NOUN} doesn't report a schedule, so there's nothing to resume"
+        return
+    }
+    if (!publishCommand(["@SCHEDULERESUME": "resume"])) return
+    state.resumeSentAt = now()
+    if (!settings.liveUpdates) {
+        logDebug "Resume sent. Ending an Away event also needs EcoNet's confirmation, which only arrives with live updates on."
+    }
+}
+
+void confirmDialog(def dialog) {
+    def message = (dialog instanceof Map) ? dialog.message : null
+    def sent = state.resumeSentAt as Long
+    if (sent && now() - sent <= RESUME_DIALOG_WINDOW * 1000L && message instanceof Map) {
+        state.remove("resumeSentAt")
+        logDebug "Live updates: confirming EcoNet's dialog for the resume just sent"
+        publishCommand(message as Map)
+    } else {
+        logDebug "Live updates: confirmation dialog from EcoNet not accepted: ${scrub(JsonOutput.toJson(dialog))}"
+    }
+}
+
+// Two presses a minute apart start two overrides, and the live stream keeps resending
+// the first one's end time while the poll and the app show the second (seen on a real
+// thermostat, 2026-12-04): the tile flipped between the two every couple of minutes.
+// So a live update that changes only an override's end time is left to the poll; one
+// that starts or ends an override still shows at once.
+boolean onlyOverrideTimeDiffers(def current, def incoming) {
+    if (current instanceof Map) current = current.value
+    if (incoming instanceof Map) incoming = incoming.value
+    if (current == null || incoming == null) return false
+    def strip = { it.toString().replaceAll(/(?i)\buntil\b.*/, "").replaceAll(/\s+/, " ").trim() }
+    def same = { it.toString().replaceAll(/\s+/, " ").trim() }
+    return (current.toString() =~ /(?i)\buntil\b/).find() && (incoming.toString() =~ /(?i)\buntil\b/).find() &&
+        same(current) != same(incoming) && strip(current) == strip(incoming)
+}
+
+/** Merge an update's fields into a record, as pyeconet does. Returns what changed. */
+Map mergeUpdate(Map record, Map update) {
+    def changed = [:]
+    update.each { k, v ->
+        def key = k.toString()
+        if (!key.startsWith("@")) return
+        def current = record[key]
+        if (v instanceof Map) {
+            if (!(current instanceof Map)) { current = [:]; record[key] = current }
+            current.putAll(v as Map)
+        } else if (current instanceof Map && current.containsKey("value")) {
+            current.value = v
+        } else {
+            record[key] = v
+        }
+        changed[key] = v
+    }
+    return changed
+}
+
+Map copyRecord(Map equip) {
+    return new groovy.json.JsonSlurper().parseText(JsonOutput.toJson(equip)) as Map
+}
+
+/** Mask the account and unit identifiers anywhere in a piece of text, for the log. */
+String scrub(String text) {
+    def out = text ?: ""
+    [state.serialNumber, state.deviceId, state.accountId, state.locationId].findAll { it }*.toString().each { id ->
+        out = out.replace(id, maskId(id))
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// Did the command take effect?
+//
+// Rheem accepting a command only means it reached the cloud. Some units ignore
+// some settings, or are sent something they don't act on. The driver shows a command's result straight away, so without this
+// the tile would quietly flip back on the next poll. Each command's fields are
+// remembered, and the polls after it compare them with what the unit reports.
+// ---------------------------------------------------------------------------
+void expectCommand(Map fields) {
+    state.expected = [fields: fields, at: now(), rechecked: false]
+}
+
+void checkCommandApplied(Map equip) {
+    def expected = state.expected as Map
+    if (!expected) return
+    def pending = (expected.fields as Map).findAll { k, v -> fieldValue(equip[k])?.toString() != v?.toString() }
+    if (!pending) {
+        state.remove("expected")
+        return
+    }
+    int seconds = ((now() - (expected.at as Long)) / 1000) as int
+    if (seconds < COMMAND_CONFIRM_AFTER) {
+        // Too soon to call: look again once the unit has had time
+        if (!expected.rechecked) {
+            expected.rechecked = true
+            state.expected = expected
+            runIn(COMMAND_CONFIRM_AFTER + 15, "fetchEquipment")
+        }
+        return
+    }
+    def what = pending.keySet().collect { FIELD_WORDS[it] ?: it }.unique().join(" and ")
+    log.warn "${LOG_TAG}: the ${UNIT_NOUN} didn't take the change to ${what}. Rheem accepted the command, but " +
+             "${seconds} seconds later the ${UNIT_NOUN} still reports the old setting, so the device shows that instead. " +
+             "Some units ignore some settings."
+    state.remove("expected")
+}
+
+// A field's current value, whether the API sends it bare or as {value: …}
+def fieldValue(def field) {
+    return (field instanceof Map) ? field.value : field
+}
+
+// Readers for structured fields that tolerate any shape: units nobody has tested
+// may send a bare value, an empty string or an empty map where a record is expected.
+Map constraintsOf(def field) {
+    return (field instanceof Map && field.constraints instanceof Map) ? field.constraints as Map : null
+}
+
+List enumTextOf(def field) {
+    def texts = constraintsOf(field)?.enumText
+    return (texts instanceof List) ? texts as List : null
+}
+
+/** A field's value as a whole number, or null when it isn't a number. */
+Integer intField(def field) {
+    def v = fieldValue(field)
+    if (v == null || v instanceof Boolean) return null
+    def s = v.toString().trim()
+    if (s.isInteger()) return s as Integer
+    if (s.isNumber()) return (s as BigDecimal).setScale(0, BigDecimal.ROUND_HALF_UP).intValue()
+    return null
 }
 
 /** True when the serial preference picks out this unit, by the same rule resolveIndex() uses. */
@@ -1118,7 +1569,7 @@ String unitId(def equip) {
 }
 
 String unitName(def equip) {
-    def name = equip ? equip["@NAME"]?.value : null
+    def name = equip ? fieldValue(equip["@NAME"]) : null
     return (name ?: equip?.device_name ?: "unnamed").toString()
 }
 
@@ -1234,12 +1685,15 @@ int adoptSelection(List found) {
 // an expired session is noticed: it answers 401, the driver logs in again and
 // sends the command once more over MQTT with the new token.
 //
-// One connection per device, opened on the first command, reused for commands
-// close together, and closed after MQTT_IDLE_SECONDS. Nothing is subscribed.
+// One connection per device. With live updates on, commands use that connection.
+// Otherwise one is opened on the first command, reused for commands close
+// together, and closed after MQTT_IDLE_SECONDS, with nothing subscribed.
 // ---------------------------------------------------------------------------
 // Returns true only when the command was accepted, so callers update attributes only
 // for commands that actually went out.
-boolean publishCommand(Map fields, boolean isRetry = false) {
+//
+// target names what the command is for: this device's unit, unless another is given.
+boolean publishCommand(Map fields, boolean isRetry = false, Map target = null) {
     if (!state.userToken) {
         log.error "${LOG_TAG}: not logged in — command not sent: ${fields}"
         return false
@@ -1251,11 +1705,8 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
 
     // Millisecond resolution, so commands sent within the same second get distinct IDs
     def stamp = new Date().format("yyyy-MM-dd'T'HH:mm:ss.SSS")
-    def mqttPayload = [
-        transactionId : "HUBITAT_${stamp}",
-        device_name   : state.deviceId,
-        serial_number : state.serialNumber,
-    ] + fields
+    def mqttPayload = [transactionId: "HUBITAT_${stamp}"] +
+        (target ?: [device_name: state.deviceId, serial_number: state.serialNumber]) + fields
     String topic   = "user/${state.accountId}/device/desired"
     String payload = JsonOutput.toJson(mqttPayload)
 
@@ -1290,7 +1741,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
     if (expired) {
         handleUnauthorized("command")
         // login() is synchronous, so if it worked a new token is already in place: send once more
-        if (!isRetry && state.userToken) return publishCommand(fields, true)
+        if (!isRetry && state.userToken) return publishCommand(fields, true, target)
         log.error "${LOG_TAG}: command not sent: ${fields}"
         return false
     }
@@ -1302,6 +1753,7 @@ boolean publishCommand(Map fields, boolean isRetry = false) {
 
 boolean commandSent(Map fields) {
     logDebug "Command published OK: ${fields}"
+    if (!fields.keySet().any { it in ACTION_FIELDS }) expectCommand(fields)
     // Re-poll after 5 s to confirm the device accepted the change
     runIn(5, "fetchEquipment")
     return true
@@ -1310,10 +1762,26 @@ boolean commandSent(Map fields) {
 /** Publish over MQTT, connecting first if needed. Returns null on success, else the reason. */
 String mqttPublish(String topic, String payload) {
     String token = state.userToken as String
+    // With live updates on, commands share that connection: one per device, and it
+    // stays open. liveConnect() subscribes as well, and on failure schedules its retry.
+    if (settings.liveUpdates) {
+        if (!liveIsConnected() || state.liveToken != token) {
+            liveConnect()
+            if (!liveIsConnected()) return "live connection unavailable"
+            unschedule("liveConnect")   // a pending retry would only drop this connection
+        }
+        try {
+            interfaces.mqtt.publish(topic, payload, 0, false)
+            return null
+        } catch (Exception e) {
+            liveFailed(e.message ?: e.class.simpleName)
+            return e.message ?: e.class.simpleName
+        }
+    }
     try {
         // A new session token means a new connection: the old one logged in with the old token
-        if (!mqttIsConnected() || state.mqttTokenHash != token.hashCode()) {
-            if (mqttIsConnected()) interfaces.mqtt.disconnect()
+        if (!liveIsConnected() || state.mqttTokenHash != token.hashCode()) {
+            if (liveIsConnected()) interfaces.mqtt.disconnect()
             interfaces.mqtt.connect(MQTT_BROKER, "hubitat_${device.id}_${now()}".toString(), token, SYSTEM_KEY)
             state.mqttTokenHash = token.hashCode()
         }
@@ -1326,31 +1794,15 @@ String mqttPublish(String topic, String payload) {
     }
 }
 
-boolean mqttIsConnected() {
-    try {
-        return interfaces.mqtt.isConnected()
-    } catch (Exception e) {
-        return false
-    }
-}
-
+/** Close a command-only connection once it's been idle. A live-updates connection stays. */
 void mqttIdleDisconnect() {
     state.remove("mqttTokenHash")
+    if (settings.liveUpdates) return
     try {
-        if (mqttIsConnected()) interfaces.mqtt.disconnect()
+        if (liveIsConnected()) interfaces.mqtt.disconnect()
     } catch (Exception e) {
         logDebug "MQTT disconnect failed: ${e.message}"
     }
-}
-
-/** Hubitat reports the MQTT connection's state changes here. The next command reconnects. */
-def mqttClientStatus(String status) {
-    logDebug "MQTT: ${status}"
-}
-
-/** Hubitat delivers MQTT messages here. Nothing is subscribed, so there is nothing to do. */
-def parse(String description) {
-    logDebug "MQTT message ignored"
 }
 
 // ---------------------------------------------------------------------------
@@ -1398,6 +1850,24 @@ def toDisplayTemp(Number fahrenheit) {
     return fahrenheit as BigDecimal
 }
 
+/**
+ * A requested setpoint to whole °F, rounded toward the change it asks for. A dashboard
+ * thermostat tile steps by 0.5° unless its increment is changed, so one press of minus
+ * from 121 asks for 120.5, which plain rounding would put straight back at 121 (a heat
+ * pump water heater owner, 2026-11-30). Within half a degree of the current setpoint
+ * plain rounding stays, so a °C value that only shows the setpoint rounded (21.1 for
+ * 70 °F) doesn't move it.
+ */
+def setpointToFahrenheit(Number temp, def current) {
+    BigDecimal f = ((settings.tempUnit == "C") ? ((temp * 9 / 5) + 32) : temp) as BigDecimal
+    if (current != null) {
+        BigDecimal change = f - toFahrenheit(current as BigDecimal)
+        if (change >= 0.5) return f.setScale(0, BigDecimal.ROUND_CEILING)
+        if (change <= -0.5) return f.setScale(0, BigDecimal.ROUND_FLOOR)
+    }
+    return f.setScale(0, BigDecimal.ROUND_HALF_UP)
+}
+
 /** To whole °F, as the API takes it. Rounded, not truncated: 70.5 is 71, not 70. */
 def toFahrenheit(Number temp) {
     def f = (settings.tempUnit == "C") ? ((temp * 9 / 5) + 32) : temp
@@ -1420,6 +1890,47 @@ String maskEmail(def email) {
     if (!s) return "(none)"
     int at = s.indexOf("@")
     return at > 0 ? "${s[0]}…${s.substring(at)}" : "…"
+}
+
+// ---------------------------------------------------------------------------
+// Command values
+//
+// Commands arrive from the device page, dashboards, Rule Machine, webCoRE and Maker
+// API, and the value can come in any shape: numbers as text (Maker API sends nothing
+// else), other capitalisation, stray spaces, nothing at all, or a value added to a
+// command that takes none (a Rule Machine custom action, community post #58). A value
+// the driver can't read is refused with an error naming it; it never falls back to
+// some default action.
+// ---------------------------------------------------------------------------
+/** A command's choice as lower-case text with spaces tidied, or null if none was given. */
+String choiceText(def value) {
+    def s = value?.toString()?.trim()?.replaceAll(/\s+/, " ")?.toLowerCase()
+    return s ?: null
+}
+
+/** A command's number, or null after logging why the value can't be used. */
+BigDecimal numberArg(def value, String what) {
+    def s = value?.toString()?.trim()
+    if (s && s.isNumber()) return s as BigDecimal
+    log.error "${LOG_TAG}: ${what} needs a number, but got '${value}'"
+    return null
+}
+
+// Away mode belongs to the location in EcoNet ("I'm Home" / "I'm Away"), and Rheem then
+// passes it on to the equipment there. The app sends @AWAY with the location's id and no
+// unit (captured from the Android app, 2026-12-31). Until 1.0 the driver sent it with the
+// unit's id, as pyeconet does: Rheem accepted that, and nothing changed.
+boolean publishAway(boolean away) {
+    return publishCommand(["@AWAY": away], false, state.locationId ? [location_id: state.locationId] : null)
+}
+
+/** true for away, false for home, or null after logging that the value means neither. */
+Boolean awayArg(def value) {
+    def s = choiceText(value)
+    if (s in ["away", "true", "1", "yes"]) return true
+    if (s in ["home", "false", "0", "no"])  return false
+    log.error "${LOG_TAG}: away mode '${value}' not recognised; use away or home"
+    return null
 }
 
 void logsOff() {

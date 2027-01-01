@@ -211,12 +211,45 @@ class SelectionTests {
     void testCommandsCarryTheSelectedUnitsIdentity() {
         KINDS.each { k ->
             def ctx = start(k, [unitA(k), unitB(k)], [deviceSerial: SERIAL_B])
-            ctx.d.exec("setAwayMode", "away")
+            ctx.d.exec("publishCommand", ["@FIELD": 1])
             def p = ctx.api.published[-1]
             assert p.payload.device_name == "DEVICE-B"
             assert p.payload.serial_number == SERIAL_B
             assert p.topic == "user/ACCOUNT-PLACEHOLDER-0001/device/desired"
-            assert p.payload["@AWAY"] == true
+            assert !p.payload.containsKey("location_id")
+        }
+    }
+
+    // As the Rheem app sends it (captured 2026-12-31): the location's id and no unit
+    void testAwayModeIsSentToTheUnitsLocation() {
+        KINDS.each { k ->
+            def ctx = start(k, [unitA(k), unitB(k)], [deviceSerial: SERIAL_B])
+            ctx.api.locations = [[name: "Home", location_id: "LOCATION-A", equiptments: [unitA(k)]],
+                                 [name: "Cabin", location_id: "LOCATION-B", equiptments: [unitB(k)]]]
+            ctx.api.applyCommands = true
+            ctx.d.exec("fetchEquipment")
+            ["away": true, "home": false].each { word, value ->
+                ctx.d.exec("setAwayMode", word)
+                def p = ctx.api.published[-1]
+                assert p.topic == "user/ACCOUNT-PLACEHOLDER-0001/device/desired"
+                assert p.payload.keySet() == ["transactionId", "location_id", "@AWAY"] as Set
+                assert p.payload.location_id == "LOCATION-B"
+                assert p.payload["@AWAY"] == value
+                ctx.d.exec("fetchEquipment")
+                assert ctx.d.current("awayMode") == word, "it sticks at the next poll"
+            }
+        }
+    }
+
+    // Nothing seen so far lacks a location id; if one does, send away the old way
+    void testAwayModeWithoutALocationIdGoesToTheUnit() {
+        KINDS.each { k ->
+            def ctx = start(k, [unitA(k)], [deviceSerial: SERIAL_A])
+            ctx.api.locations = [[name: "Home", equiptments: [unitA(k)]]]
+            ctx.d.exec("fetchEquipment")
+            ctx.d.exec("setAwayMode", "away")
+            def p = ctx.api.published[-1].payload
+            assert p.serial_number == SERIAL_A && p["@AWAY"] == true && !p.containsKey("location_id")
         }
     }
 

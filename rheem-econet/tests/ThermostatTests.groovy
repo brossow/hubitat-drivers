@@ -184,6 +184,27 @@ class ThermostatTests {
         assert ctx.d.current("heatingSetpoint") == 21.7, "reports the whole °F actually sent"
     }
 
+    // A dashboard tile steps by 0.5°: one press of minus asks for half a degree below.
+    // Plain rounding put 74.5 back at 75, so the press did nothing.
+    void testHalfDegreeTileStepsMoveAWholeDegreeEachWay() {
+        def ctx = start([mode: "Cooling", cool: 75, heat: 68])
+        ctx.d.exec("setCoolingSetpoint", 74.5d)
+        assert ctx.api.lastCommand() == ["@COOLSETPOINT": 74]
+        ctx.d.exec("setCoolingSetpoint", 74.5d)
+        assert ctx.api.lastCommand() == ["@COOLSETPOINT": 75]
+        ctx.d.exec("setHeatingSetpoint", 67.5d)
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 67]
+    }
+
+    // 70 °F shows as 21.1 °C; sending that back must not move the setpoint.
+    void testCelsiusValueOfTheCurrentSetpointDoesNotMoveIt() {
+        def ctx = start([mode: "Heating", heat: 70], [tempUnit: "C"])
+        ctx.d.exec("setHeatingSetpoint", 21.1d)
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 70]
+        ctx.d.exec("setHeatingSetpoint", 20.6d)   // a 0.5 °C step down
+        assert ctx.api.lastCommand() == ["@HEATSETPOINT": 69]
+    }
+
     void testSetpointsRoundToWholeFahrenheit() {
         def ctx = start([mode: "Heating", heat: 68])
         ctx.d.exec("setHeatingSetpoint", 70.5d)
@@ -269,5 +290,53 @@ class ThermostatTests {
         def ids = ctx.api.published*.payload*.transactionId
         assert ids.every { it.startsWith("HUBITAT_") }
         assert ids[0] ==~ /HUBITAT_\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}/
+    }
+
+    // ---- dehumidifier -------------------------------------------------------------------
+
+    static Map withDehumidifier(Map o = [:]) {
+        def t = Fixtures.thermostat(o)
+        t["@DEHUMENABLE"]   = [value: o.containsKey("dehumOn") ? o.dehumOn : 1, constraints: [enumText: ["Disabled", "Enabled"]]]
+        t["@DEHUMSETPOINT"] = [value: 50, constraints: [lowerLimit: 35, upperLimit: 65]]
+        return t
+    }
+
+    void testDehumidifierAttributesAndCommand() {
+        def ctx = Fixtures.connected(FILE, Fixtures.account([withDehumidifier()]))
+        ctx.d.exec("initialize")
+        assert ctx.d.current("dehumidifier") == "enabled"
+        assert ctx.d.current("dehumidifierSetpoint") == 50
+        ctx.d.exec("setDehumidifierSetpoint", "55.4")
+        assert ctx.api.lastCommand() == ["@DEHUMSETPOINT": 55]
+        assert ctx.d.current("dehumidifierSetpoint") == 55
+        ctx.d.exec("setDehumidifierSetpoint", 80)
+        assert ctx.api.published.size() == 1
+        assert ctx.d.log.at("error").any { it.contains("out of range [35–65%]") }
+    }
+
+    void testNoDehumidifierNoAttributes() {
+        def plain = start()
+        assert plain.d.eventsNamed("dehumidifier").isEmpty()
+        plain.d.exec("setDehumidifierSetpoint", 50)
+        assert plain.api.published.isEmpty()
+        assert plain.d.log.at("error").any { it.contains("doesn't report a dehumidifier setpoint") }
+        // @DEHUMENABLE without constraints means no dehumidifier, as in pyeconet
+        def t = Fixtures.thermostat()
+        t["@DEHUMENABLE"] = [value: 0]
+        def ctx = Fixtures.connected(FILE, Fixtures.account([t]))
+        ctx.d.exec("initialize")
+        assert ctx.d.eventsNamed("dehumidifier").isEmpty()
+    }
+
+    void testScreenLockAndBeep() {
+        def t = Fixtures.thermostat()
+        t["@SCREENLOCK"] = [value: 1]
+        t["@BEEP"] = [value: 0]
+        def ctx = Fixtures.connected(FILE, Fixtures.account([t]))
+        ctx.d.exec("initialize")
+        assert ctx.d.current("screenLock") == "locked"
+        assert ctx.d.current("beep") == "disabled"
+        def plain = start().d
+        assert plain.eventsNamed("screenLock").isEmpty() && plain.eventsNamed("beep").isEmpty()
     }
 }

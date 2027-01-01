@@ -15,7 +15,7 @@ class LogPrivacyTests {
     static final List<Map> KINDS = SelectionTests.KINDS
 
     static List<String> secrets(FakeEcoNet api, DriverBase d) {
-        def raw = [SERIAL_A, SERIAL_B, DEVICE_A, DEVICE_B, api.accountId, api.token,
+        def raw = [SERIAL_A, SERIAL_B, DEVICE_A, DEVICE_B, "LOCATION-PLACEHOLDER-0001", api.accountId, api.token,
                    d.settings.email, d.settings.password]
         return raw + [SERIAL_A, SERIAL_B].collect { it.replaceAll(/[^A-Za-z0-9]/, "") }
     }

@@ -36,7 +36,7 @@ class Fixtures {
     }
 
     static List account(List<Map> units, String place = "Home") {
-        [[name: place, equiptments: units]]
+        [[name: place, location_id: "LOCATION-PLACEHOLDER-0001", equiptments: units]]
     }
 
     static Map thermostat(Map o = [:]) {

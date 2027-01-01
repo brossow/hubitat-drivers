@@ -19,6 +19,7 @@ class FakeEcoNet {
     Integer pollStatus = null
     Integer pollFailTimes = null       // null = every poll fails while pollStatus is set
     Integer publishStatus = null
+    boolean applyCommands = false      // true: a published command changes the unit, as a real one would
     Exception networkError = null
     Exception pollError = null         // thrown by polls only, e.g. a timeout once logged in
     boolean pollUnsuccessful = false   // 200 with success=false
@@ -73,6 +74,7 @@ class FakeEcoNet {
             def payload = new JsonSlurper().parseText(outer.body as String)
             published << [topic: outer.topic, payload: payload, via: "rest"]
             restPublished << published[-1]
+            if (applyCommands) apply(payload as Map)
             return [status: 200, data: "OK"]
         }
         throw new IllegalArgumentException("unexpected URI ${uri}")
@@ -81,7 +83,30 @@ class FakeEcoNet {
     /** Wire a driver's MQTT client to this fake, so its publishes are recorded too. */
     void attach(FakeMqtt mqtt) {
         mqtt.onPublish = { String topic, String payload ->
-            published << [topic: topic, payload: new JsonSlurper().parseText(payload), via: "mqtt"]
+            def decoded = new JsonSlurper().parseText(payload)
+            published << [topic: topic, payload: decoded, via: "mqtt"]
+            if (applyCommands) apply(decoded as Map)
+        }
+    }
+
+    // Write a command's fields into the unit it names, as the cloud reports them back.
+    // Away mode is the exception: it is set on a location and reaches every unit there.
+    // Sent to a unit it is accepted and ignored (seen on a thermostat, 2026-12-31).
+    void apply(Map payload) {
+        if (payload.location_id) {
+            locations.findAll { it.location_id == payload.location_id }.each { loc ->
+                loc.equiptments.each { it["@AWAY"] = payload["@AWAY"] }
+            }
+            return
+        }
+        payload = payload.findAll { k, v -> k != "@AWAY" }
+        def units = locations.collectMany { loc -> loc.equiptments.collectMany { e -> [e] + (e.zoning_devices ?: []) } }
+        def unit = units.find { it.device_name == payload.device_name }
+        if (!unit) return
+        payload.each { k, v ->
+            if (!k.toString().startsWith("@")) return
+            if (unit[k] instanceof Map) unit[k].value = v
+            else unit[k] = v
         }
     }
 
@@ -95,6 +120,7 @@ class FakeEcoNet {
         p?.remove("transactionId")
         p?.remove("device_name")
         p?.remove("serial_number")
+        p?.remove("location_id")
         return p
     }
 }

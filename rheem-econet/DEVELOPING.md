@@ -36,6 +36,9 @@ The suites:
 - **SelectionTests** — which unit a device controls. Each test is a rule that exists because a real bug once made a device control the wrong unit. These run against both drivers.
 - **LoginTests** — login, session expiry, retry backoff, polling.
 - **ThermostatTests**, **WaterHeaterTests** — attributes and commands.
+- **CommonTests** — what both drivers share beyond login: alert count, schedule status, the field log, and the check that a command took effect.
+- **LiveUpdateTests** — the optional MQTT connection: connecting, reconnecting, merging partial updates. Hubitat's MQTT client is faked in `DriverBase.groovy`; the hub's real message format isn't, so live updates still need a hub test.
+- **CommandInputTests** — every command, declared or implied by a capability, is called with the values other apps really send: none, an extra one, null, text for numbers, other capitalisation, junk. None may throw, and a value the driver can't read must be refused, never turned into a default action. A new command is covered automatically; a new capability needs its commands added to `CAPABILITY_COMMANDS`.
 - **LogPrivacyTests** — no log line may contain a full serial, device id, account id, email address, token or password.
 - **SurfaceTests** — the declared surface matches `tests/surface/`. 1.0 is a promise about these names, so changing one should be a decision. When it is one, run `UPDATE_SURFACE=1 tests/run.sh Surface` and commit the new snapshot along with the change.
 
@@ -60,3 +63,9 @@ Then open the device and click **Save Preferences** so it starts again on the ne
 2. For the release itself, use the final version (`0.4.0`) in both drivers and in `packageManifest.json`, with `dateReleased` and `releaseNotes`. The release notes must not contain a double quote, backtick or dollar sign, because the release workflow passes them through a shell `echo`. `build.py --check` enforces both rules.
 3. Merge to `main`. HPM users get the update from this point.
 4. Tag `rheem-econet/vX.Y.Z` and push the tag. That creates the GitHub release.
+
+### Betas through HPM
+
+HPM can offer a beta to people who opt in (HPM Settings, install pre-release versions, then pick the package). In `packageManifest.json` on `main`, add `betaVersion` and `betaReleaseNotes` to the package, and a `betaLocation` raw URL to each driver, pointing at the beta branch.
+
+Number HPM betas with digits only, below the release they lead to: `0.9.1`, `0.9.2` and so on for 1.0. HPM drops everything but digits and dots before comparing versions, so `1.0.0-beta.2` would become 1.0.0.2, rank above 1.0.0, and testers would never be offered the release. HPM's comparison also treats a version as newer if any later part is bigger (it rates 0.5.2 above 0.9.1), so don't publish a stable release while a beta is out, or testers may be moved back to it. `build.py --check` accepts drivers that match either `version` or `betaVersion`. When the release ships, remove the beta keys.

@@ -86,6 +86,22 @@ class SurfaceTests {
         }
     }
 
+    // HPM and Import replace the code without calling updated()
+    void testDriverVersionCatchesUpOnTheNextPollAfterAnUpdate() {
+        ["EcoNetThermostat.groovy", "EcoNetWaterHeater.groovy"].each { f ->
+            def unit = f.contains("Thermostat") ? Fixtures.thermostat() : Fixtures.waterHeater()
+            def ctx = Fixtures.connected(f, Fixtures.account([unit]))
+            ctx.d.exec("initialize")
+            ctx.d.device.data.driverVersion = "0.5.0"
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.device.data.driverVersion == ctx.d.DRIVER_VERSION
+            ctx.d.device.data.driverVersion = "0.5.0"
+            ctx.d.state.remove("userToken")   // even a poll that only logs in again
+            ctx.d.exec("fetchEquipment")
+            assert ctx.d.device.data.driverVersion == ctx.d.DRIVER_VERSION
+        }
+    }
+
     void testNewDeviceFollowsHubTemperatureScale() {
         def ctx = Fixtures.connected("EcoNetThermostat.groovy", Fixtures.account([Fixtures.thermostat([temperature: 72])]))
         ctx.d.settings.remove("tempUnit")

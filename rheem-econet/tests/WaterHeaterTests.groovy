@@ -132,6 +132,59 @@ class WaterHeaterTests {
         assert ctx.d.current("thermostatMode") == "off"
     }
 
+    // A Gen 5 heat pump heater ignored mode and away changes while on vacation and only
+    // the Rheem app ended it (2026-11-30). The command still goes out; the log says why.
+    void testCommandsOnVacationWarnThatTheyMayNotStick() {
+        def ctx = start()
+        ctx.d.exec("setWaterHeaterMode", "vacation")
+        assert !ctx.d.log.at("warn").any { it.contains("on vacation") }, "setting vacation itself doesn't warn"
+        ctx.d.exec("setWaterHeaterMode", "energy saving")
+        assert ctx.api.lastCommand()["@MODE"] != 5, "the mode change is still sent"
+        ctx.d.exec("setAwayMode", "home")
+        assert ctx.api.lastCommand() == ["@AWAY": false]
+        def warns = ctx.d.log.at("warn").findAll { it.contains("on vacation") }
+        assert warns.size() == 2
+        assert warns.every { it.contains("Resume Schedule") && it.contains("Rheem app") }
+    }
+
+    // How that heater reported it: away, with the mode it had before. The driver keeps
+    // warning until a poll shows the heater home again.
+    void testVacationReportedAsAwayKeepsWarningUntilHome() {
+        def ctx = start([enabled: 1, mode: "Energy Saving"])
+        ctx.d.exec("setWaterHeaterMode", "vacation")
+        def onVacation = Fixtures.waterHeater([enabled: 1, mode: "Energy Saving"])
+        onVacation["@AWAY"] = true
+        ctx.api.locations = Fixtures.account([onVacation])
+        ctx.d.exec("fetchEquipment")
+        assert ctx.d.current("waterHeaterMode") == "energy saving"
+        assert ctx.d.current("awayMode") == "away"
+        ctx.d.exec("setAwayMode", "home")
+        assert ctx.d.log.at("warn").count { it.contains("on vacation") } == 1
+
+        ctx.api.locations = Fixtures.account([Fixtures.waterHeater([enabled: 1, mode: "Energy Saving"])])
+        ctx.d.exec("fetchEquipment")
+        ctx.d.exec("setWaterHeaterMode", "heat pump")
+        assert ctx.d.log.at("warn").count { it.contains("on vacation") } == 1, "home again: no more warnings"
+    }
+
+    void testCommandsOffVacationDontWarn() {
+        def ctx = start([enabled: 1, mode: "Energy Saving"])
+        ctx.d.exec("setWaterHeaterMode", "heat pump")
+        ctx.d.exec("setAwayMode", "away")
+        assert !ctx.d.log.at("warn").any { it.contains("on vacation") }
+    }
+
+    // Reported on a Gen 5 heat pump heater (2026-11-30): the dashboard tile steps by 0.5,
+    // and one press of minus from 121 (120.5) used to round straight back to 121.
+    void testHalfDegreeTileStepsMoveAWholeDegreeEachWay() {
+        def ctx = start([setpoint: 121])
+        ctx.d.exec("setHeatingSetpoint", 120.5d)
+        assert ctx.api.lastCommand() == ["@SETPOINT": 120]
+        assert ctx.d.current("heatingSetpoint") == 120
+        ctx.d.exec("setHeatingSetpoint", 120.5d)
+        assert ctx.api.lastCommand() == ["@SETPOINT": 121]
+    }
+
     void testOnRestoresTheLastActiveMode() {
         def ctx = start([mode: "High Demand"])
         ctx.d.exec("off")
@@ -422,22 +475,36 @@ class WaterHeaterTests {
         assert none.d.runInsFor("fetchUsage").isEmpty()
     }
 
-    void testGasEnergyInKbtuIsNotReportedAsKwh() {
+    void testGasEnergyKeepsKbtuAndConvertsForEnergyMeter() {
         def ctx = start([type: "gasWaterHeater", modes: null])
-        ctx.api.usage = [energyUsage: ["2027-01-15": [1: 3]], waterUsage: ["2027-01-15": [1: 5]]]
+        ctx.api.usage = [energyUsage: ["2027-01-15": [1: 3], "2027-01-14": [20: 10]], waterUsage: ["2027-01-15": [1: 5]]]
         ctx.api.usageMessages.energyUsage = "Energy Usage in kBTU"
         ctx.d.fire("fetchUsage")
-        assert ctx.d.current("energy") == null
-        assert ctx.d.current("energyToday") == null
-        assert ctx.d.current("energyLast24Hours") == null
-        assert ctx.d.log.at("info").count { it.contains("kBTU") } == 1
+        assert ctx.d.current("energyToday") == 3
+        assert ctx.d.eventsNamed("energyToday")[-1].unit == "kBTU", "as the app shows it"
+        assert ctx.d.current("energyLast24Hours") == 13
+        assert ctx.d.eventsNamed("energyLast24Hours")[-1].unit == "kBTU"
+        assert ctx.d.current("energy") == 0.88, "EnergyMeter is kWh: 3 kBTU"
+        assert ctx.d.eventsNamed("energy")[-1].unit == "kWh"
         assert ctx.d.current("waterUsageToday") == 5
 
         def unnamed = start([type: "gasWaterHeater", modes: null])
         unnamed.api.usage = [energyUsage: ["2027-01-15": [1: 3]]]
         unnamed.api.usageMessages.energyUsage = "no unit named"
         unnamed.d.fire("fetchUsage")
-        assert unnamed.d.current("energy") == null, "a gas heater with no unit named is kBTU"
+        assert unnamed.d.eventsNamed("energyToday")[-1].unit == "kBTU", "a gas heater with no unit named is kBTU"
+    }
+
+    void testDemandResponse() {
+        def idle = Fixtures.waterHeater()
+        idle["@DRACTIVE"] = [constraints: [dialog: [[message: "This should not impact the water temperature"]]], value: ""]
+        def ctx = Fixtures.connected(FILE, Fixtures.account([idle]))
+        ctx.d.exec("initialize")
+        assert ctx.d.current("demandResponse") == "inactive"
+        idle["@DRACTIVE"].value = 1
+        ctx.d.exec("fetchEquipment")
+        assert ctx.d.current("demandResponse") == "active"
+        assert start().d.eventsNamed("demandResponse").isEmpty(), "only on units that report it"
     }
 
     void testUsageFailureWarnsOnceThenRecovers() {
